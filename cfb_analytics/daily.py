@@ -464,6 +464,60 @@ def _run_outlier(
         report.outcomes.append(SourceOutcome("outlier", "failed", str(exc)[:200]))
 
 
+def _run_outlier_feeds(
+    conn: sqlite3.Connection,
+    report: DailyReport,
+    slates: list[str],
+    *,
+    client: Any = None,
+) -> None:
+    """Record Popular, EV+, Arbitrage, insights and matchup beside each slate report.
+
+    Shadow only: the file is written under ``data/reports/<slate>/`` and nothing reads it
+    back into a model, the OVER board or the gate. The stage is not a required publish stage,
+    so a feed outage, an expired session or a resolution gap can never fail the run.
+    """
+    from cfb_analytics.errors import AuthRequiredError
+
+    try:
+        from cfb_analytics.ingest import outlier_feeds
+        from cfb_analytics.sources.outlier import OutlierClient
+
+        feed_client = client if client is not None else OutlierClient()
+        events = feed_client.fetch_schedule()
+        per_slate = {
+            slate: outlier_feeds.resolve_slate_game_ids(conn, events, slate) for slate in slates
+        }
+        event_ids = sorted(
+            {event_id for resolved, _ in per_slate.values() for event_id in resolved}
+        )
+        capture = outlier_feeds.fetch_outlier_feeds(feed_client, event_ids)
+        for slate, (resolved, unresolved) in per_slate.items():
+            shadow = outlier_feeds.build_slate_shadow(
+                capture, resolved, slate_date=slate, unresolved_events=unresolved
+            )
+            out_dir = paths.report_dir(slate)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(shadow, indent=2) + "\n"
+            (out_dir / f"{slate}-outlier-feeds.json").write_text(text, encoding="utf-8")
+            outlier_feeds.write_history_snapshot(out_dir, shadow, text)
+        feeds = " ".join(f"{r.feed}={r.status}" for r in capture.receipts)
+        report.outcomes.append(
+            SourceOutcome(
+                "outlier_feeds",
+                "ok",
+                f"{len(event_ids)} game(s) across {len(slates)} slate(s), shadow only: {feeds}",
+                rows=len(event_ids),
+            )
+        )
+    except AuthRequiredError:
+        report.outcomes.append(
+            SourceOutcome("outlier_feeds", "skipped", "Outlier session expired or missing")
+        )
+    except (CfbAnalyticsError, sqlite3.Error, OSError) as exc:
+        report.outcomes.append(SourceOutcome("outlier_feeds", "failed", str(exc)[:200]))
+
+
 def _run_weather(conn: sqlite3.Connection, report: DailyReport, slates: list[str]) -> None:
     """Open-Meteo needs no credential, so this leg always runs."""
     try:
@@ -869,6 +923,7 @@ def run_daily(
     slates = slates_in_window(conn, now=moment)
     if with_outlier and slates:
         _run_outlier(conn, report, slates, with_props=with_props)
+        _run_outlier_feeds(conn, report, slates)
     elif with_outlier:
         report.outcomes.append(
             SourceOutcome("outlier", "skipped", "no stored slates inside the operating window")
