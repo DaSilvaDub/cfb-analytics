@@ -1550,6 +1550,27 @@ def _cmd_daily(args: argparse.Namespace) -> int:
     return daily_exit_code(report)
 
 
+def _cmd_capture_outlier_feeds(args: argparse.Namespace) -> int:
+    """Record the Outlier feeds for the stored slates; built for a local scheduled task.
+
+    Quiet (exit 0) when the session has expired or there is nothing to capture, loud
+    (exit 1) when the capture itself failed.
+    """
+    from cfb_analytics.daily import run_outlier_feeds_only
+
+    paths.ensure_dirs()
+    with db.open_db() as conn:
+        report = run_outlier_feeds_only(conn)
+    outcome = report.outcomes[-1]
+    print(f"outlier_feeds: {outcome.status} - {outcome.detail}")
+    if outcome.status == "skipped":
+        print(
+            "Nothing captured. If the session expired, refresh it in the outlier project "
+            "(the token lives 24h), then run this again."
+        )
+    return 1 if outcome.status == "failed" else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cfb-analytics", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1965,6 +1986,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not auto-load this season's schedule when the store is empty",
     )
     daily.set_defaults(func=_cmd_daily)
+
+    capture = sub.add_parser(
+        "capture-outlier-feeds",
+        help="record Popular, EV+, Arbitrage, insights and matchup (shadow only)",
+    )
+    capture.set_defaults(func=_cmd_capture_outlier_feeds)
 
     return parser
 
