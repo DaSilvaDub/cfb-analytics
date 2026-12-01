@@ -518,6 +518,33 @@ def _run_outlier_feeds(
         report.outcomes.append(SourceOutcome("outlier_feeds", "failed", str(exc)[:200]))
 
 
+def run_outlier_feeds_only(
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    client: Any = None,
+) -> DailyReport:
+    """Run just the ``outlier_feeds`` stage for the stored slates in the operating window.
+
+    This is what a local scheduled task runs. CI never has a fresh Outlier session (the
+    token lives 24h and refreshing it needs an email code), so shadow history only accrues
+    from a local run. It reads the games already stored by ``daily`` and never ingests.
+    """
+    moment = now or datetime.now(FOOTBALL_TZ)
+    report = DailyReport(started_utc=utc_now_iso())
+    slates = slates_in_window(conn, now=moment)
+    report.slates = slates
+    if not slates:
+        report.outcomes.append(
+            SourceOutcome(
+                "outlier_feeds", "skipped", "no stored slates inside the operating window"
+            )
+        )
+        return report
+    _run_outlier_feeds(conn, report, slates, client=client)
+    return report
+
+
 def _run_weather(conn: sqlite3.Connection, report: DailyReport, slates: list[str]) -> None:
     """Open-Meteo needs no credential, so this leg always runs."""
     try:

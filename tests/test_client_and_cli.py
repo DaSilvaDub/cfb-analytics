@@ -102,6 +102,7 @@ class TestCliParser:
             "slate-report",
             "backfill-rankings",
             "daily",
+            "capture-outlier-feeds",
             "backfill-fundamentals",
             "backfill-roster",
             "backfill-passing",
