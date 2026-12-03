@@ -1007,6 +1007,28 @@ def applied_versions(conn: sqlite3.Connection) -> set[int]:
     return {int(row["version"]) for row in rows}
 
 
+# Columns a migration promised but a version-number clash may have skipped.
+# Version 17 was claimed by two branches; a store that recorded the other
+# branch's 17 never ran ``games_kickoff_tbd`` and every schedule upsert then
+# failed on the missing column. Versions alone cannot tell, so check columns.
+REQUIRED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("games", "kickoff_tbd", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _heal_missing_columns(conn: sqlite3.Connection) -> list[str]:
+    """Add any REQUIRED_COLUMNS the store lacks. Idempotent; returns what it added."""
+    healed: list[str] = []
+    for table, column, ddl in REQUIRED_COLUMNS:
+        present = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
+        if present and column not in present:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            healed.append(f"{table}.{column}")
+    if healed:
+        conn.commit()
+    return healed
+
+
 def migrate(conn: sqlite3.Connection) -> list[int]:
     """Apply every pending migration in order. Returns the versions applied."""
     from cfb_analytics.utils import utc_now_iso
@@ -1025,6 +1047,7 @@ def migrate(conn: sqlite3.Connection) -> list[int]:
         )
         conn.commit()
         applied.append(version)
+    _heal_missing_columns(conn)
     return applied
 
 
