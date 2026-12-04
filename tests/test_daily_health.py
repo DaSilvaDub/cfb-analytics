@@ -101,6 +101,77 @@ def test_ingest_rankings_names_the_schools_it_could_not_resolve(conn) -> None:
     assert "Home U" not in summary.unresolved_names
 
 
+def _install_rankings_payload(monkeypatch, polls: list[dict]) -> None:
+    class _PayloadClient:
+        def fetch_rankings(self, year, week=None, season_type="regular"):
+            return [
+                {
+                    "season": year,
+                    "week": 14,
+                    "seasonType": season_type,
+                    "polls": polls,
+                }
+            ]
+
+    monkeypatch.setattr("cfb_analytics.sources.cfbd.CFBDClient", _PayloadClient)
+
+
+def test_unresolved_non_ap_name_passes_and_unresolved_ap_name_fails(conn, monkeypatch) -> None:
+    """Harvard and Dayton sit on a poll the board does not read. That must stay green.
+
+    An unresolved name on the AP poll, the only poll slate selection reads, still fails.
+    """
+    from tests.conftest import seed_canonical_team
+
+    seed_canonical_team(conn, 84, "Indiana", "IU")
+    monkeypatch.setenv("CFBD_API_KEY", "test-key")
+    _install_rankings_payload(
+        monkeypatch,
+        [
+            {
+                "poll": "AP Top 25",
+                "ranks": [{"rank": 4, "school": "Indiana", "points": 1400}],
+            },
+            {
+                "poll": "Coaches Poll",
+                "ranks": [
+                    {"rank": 4, "school": "Indiana", "points": 1400},
+                    {"rank": 20, "school": "Harvard"},
+                    {"rank": 21, "school": "Dayton"},
+                ],
+            },
+        ],
+    )
+    report = daily.DailyReport(started_utc="2026-12-02T12:00:00+00:00")
+    daily._run_cfbd_rankings(conn, report, 2026)
+    outcome = report.outcomes[0]
+    assert outcome.status == "ok"
+    assert report.ok is True
+    assert "Harvard" not in outcome.detail
+    assert "Dayton" not in outcome.detail
+    stored = [row["poll"] for row in conn.execute("SELECT poll FROM team_polls ORDER BY poll")]
+    assert stored == ["AP Top 25"]
+
+    _install_rankings_payload(
+        monkeypatch,
+        [
+            {
+                "poll": "AP Top 25",
+                "ranks": [
+                    {"rank": 4, "school": "Indiana", "points": 1400},
+                    {"rank": 25, "school": "Harvard"},
+                ],
+            }
+        ],
+    )
+    report = daily.DailyReport(started_utc="2026-12-02T12:00:00+00:00")
+    daily._run_cfbd_rankings(conn, report, 2026)
+    outcome = report.outcomes[0]
+    assert outcome.status == "failed"
+    assert "Harvard" in outcome.detail
+    assert report.ok is False
+
+
 def test_slate_report_does_not_swallow_over_board_errors(conn, monkeypatch) -> None:
     def boom(*_a, **_k):
         raise SchemaError("over board exploded")

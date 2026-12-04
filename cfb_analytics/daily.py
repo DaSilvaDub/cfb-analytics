@@ -271,7 +271,7 @@ def _run_cfbd_rankings(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Pull the current week's AP/Coaches poll. Skip cleanly without a CFBD key."""
+    """Pull the current week's AP poll. Skip cleanly without a CFBD key."""
     if not config.has_cfbd_key():
         report.outcomes.append(
             SourceOutcome("rankings", "skipped", f"no {config.CFBD_ENV_VAR} configured")

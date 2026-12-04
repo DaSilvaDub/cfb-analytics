@@ -1,4 +1,4 @@
-"""Ingest CFBD weekly human polls into ``team_polls``."""
+"""Ingest the weekly AP poll into ``team_polls``."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cfb_analytics.errors import SchemaError
+from cfb_analytics.features.ranked_slate import _is_ap_poll
 from cfb_analytics.ingest import store
 from cfb_analytics.ingest.cfbd_fundamentals import _name_key
 from cfb_analytics.sources.cfbd import CFBDClient, parse_rankings
@@ -90,6 +91,10 @@ def ingest_rankings(
         batch: list[dict[str, Any]] = []
         for raw in payload:
             for parsed in parse_rankings(raw, as_of_utc=as_of):
+                # The OVER board reads AP only. Other polls are not stored, and
+                # an unresolved name on them must not fail the rankings stage.
+                if not _is_ap_poll(str(parsed["poll"])):
+                    continue
                 name = str(parsed.get("team_name") or "")
                 team_id = resolver.get(_name_key(parsed.pop("team_name")))
                 if team_id is None:

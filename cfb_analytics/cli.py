@@ -1823,7 +1823,7 @@ def build_parser() -> argparse.ArgumentParser:
     mispriced.set_defaults(func=_cmd_mispriced)
 
     rankings = sub.add_parser(
-        "backfill-rankings", help="ingest CFBD weekly human polls (AP, Coaches, CFP)"
+        "backfill-rankings", help="ingest the weekly AP poll from CFBD rankings"
     )
     rankings.add_argument("--year", type=int, required=True, help="season year")
     rankings.add_argument("--week", type=int, default=None, help="poll week (default: all weeks)")
