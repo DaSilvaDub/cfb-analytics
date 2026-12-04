@@ -16,7 +16,7 @@ import pytest
 
 from cfb_analytics.errors import SchemaError
 from cfb_analytics.ingest import store
-from cfb_analytics.ingest.cfbd_fundamentals import backfill_elo
+from cfb_analytics.ingest.cfbd_fundamentals import backfill_advanced, backfill_elo
 from cfb_analytics.sources.cfbd import parse_elo_rating, parse_sp_rating
 from cfb_analytics.utils import FOOTBALL_TZ
 
@@ -310,3 +310,186 @@ class TestEloWeeksSkipTheFuture:
         assert client.elo_weeks == [9]
         assert 10 not in client.elo_weeks
         assert 11 not in client.elo_weeks
+
+
+def _advanced_side(ppa: float) -> dict:
+    return {
+        "plays": 80,
+        "drives": 15,
+        "ppa": ppa,
+        "totalPPA": ppa * 80,
+        "successRate": 0.45,
+        "explosiveness": 1.1,
+        "pointsPerOpportunity": 3.2,
+        "havoc": {"total": 0.12},
+        "lineYards": 2.7,
+        "stuffRate": 0.19,
+        "passingPlays": {"ppa": ppa, "successRate": 0.47},
+        "rushingPlays": {"ppa": ppa / 2, "successRate": 0.41},
+    }
+
+
+def _advanced_team(year: int, school: str) -> dict:
+    return {
+        "season": year,
+        "team": school,
+        "offense": _advanced_side(0.2),
+        "defense": _advanced_side(0.1),
+    }
+
+
+class _CountingWeekClient(_CountingEloClient):
+    """Counts Elo and advanced week calls and returns a row that can be stored."""
+
+    def __init__(self):
+        super().__init__()
+        self.advanced_weeks: list[int] = []
+
+    def fetch_elo(self, year: int, week: int, *, season_type: str = "regular"):
+        self.elo_weeks.append(week)
+        return [{"year": year, "team": "Home U", "elo": 1500 + week}]
+
+    def fetch_advanced(self, year: int, week: int, **_kwargs):
+        self.advanced_weeks.append(week)
+        return [_advanced_team(year, "Home U")]
+
+
+def _seed_two_due_weeks(conn):
+    for week, kickoff in (
+        (1, "2026-09-05T23:00:00+00:00"),
+        (2, "2026-09-12T23:00:00+00:00"),
+    ):
+        _seed_regular_season_game(conn, season=2026, week=week, kickoff_utc=kickoff)
+
+
+def _store_elo_week(conn, *, season: int, week: int, as_of_utc: str) -> None:
+    row = parse_elo_rating(
+        {"year": season, "team": "Home U", "elo": 1500},
+        week=week,
+        as_of_utc=as_of_utc,
+    )
+    row = {**row, "team_id": "cfbd:1", "provenance_mode": "reconstructed"}
+    del row["team_name"]
+    store.insert_team_ratings(conn, [row])
+
+
+class TestStoredWeeksAreNotRefetched:
+    """A second daily run restores the database without data/cache, so a week
+    already stored must not be requested again. Mirrors the stored-box skip."""
+
+    def test_second_elo_run_makes_no_week_calls(self, conn):
+        _seed_two_due_weeks(conn)
+        client = _CountingWeekClient()
+
+        first = backfill_elo(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+        assert client.elo_weeks == [1, 2]
+        assert first.ratings == 2
+        client.elo_weeks.clear()
+
+        second = backfill_elo(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+
+        assert client.elo_weeks == []
+        assert second.ratings == 0
+        assert second.endpoints == 1
+
+    def test_an_unstored_elo_week_is_still_requested(self, conn):
+        _seed_two_due_weeks(conn)
+        _store_elo_week(conn, season=2026, week=1, as_of_utc="2026-09-06T23:00:00+00:00")
+        client = _CountingWeekClient()
+
+        summary = backfill_elo(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+
+        assert client.elo_weeks == [2]
+        assert summary.ratings == 1
+        stored = conn.execute(
+            "SELECT rating FROM team_ratings WHERE source = 'elo_cfbd' AND week = 1"
+        ).fetchone()
+        assert stored["rating"] == 1500.0
+
+    def test_second_advanced_run_makes_no_week_calls(self, conn):
+        _seed_two_due_weeks(conn)
+        client = _CountingWeekClient()
+
+        first = backfill_advanced(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+        assert client.advanced_weeks == [1, 2]
+        assert first.advanced == 4
+        client.advanced_weeks.clear()
+
+        second = backfill_advanced(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+
+        assert client.advanced_weeks == []
+        assert second.advanced == 0
+        assert second.endpoints == 1
+
+    def test_an_unstored_advanced_week_is_still_requested(self, conn):
+        _seed_two_due_weeks(conn)
+        store.insert_team_advanced(
+            conn,
+            [
+                {
+                    "season": 2026,
+                    "week": 1,
+                    "team_id": "cfbd:1",
+                    "side": "off",
+                    "as_of_utc": "2026-09-06T23:00:00+00:00",
+                    "provenance_mode": "reconstructed",
+                    "garbage_excluded": 1,
+                    "ppa": 0.2,
+                    "success_rate": 0.4,
+                }
+            ],
+        )
+        client = _CountingWeekClient()
+
+        summary = backfill_advanced(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+
+        assert client.advanced_weeks == [2]
+        assert summary.advanced == 2
+        stored = conn.execute(
+            "SELECT ppa FROM team_season_advanced WHERE season = 2026 AND week = 1 AND side = 'off'"
+        ).fetchone()
+        assert stored["ppa"] == 0.2
+
+    def test_an_incomplete_stored_week_is_still_requested(self, conn):
+        _seed_two_due_weeks(conn)
+        conn.execute("UPDATE games SET completed = 0 WHERE week = 2")
+        _store_elo_week(conn, season=2026, week=1, as_of_utc="2026-09-06T23:00:00+00:00")
+        _store_elo_week(conn, season=2026, week=2, as_of_utc="2026-09-13T23:00:00+00:00")
+        store.insert_team_advanced(
+            conn,
+            [
+                {
+                    "season": 2026,
+                    "week": week,
+                    "team_id": "cfbd:1",
+                    "side": "off",
+                    "as_of_utc": "2026-09-13T23:00:00+00:00",
+                    "provenance_mode": "reconstructed",
+                    "garbage_excluded": 1,
+                    "ppa": 0.2,
+                    "success_rate": 0.4,
+                }
+                for week in (1, 2)
+            ],
+        )
+        client = _CountingWeekClient()
+
+        backfill_elo(conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31)
+        backfill_advanced(
+            conn, client, start_year=2026, end_year=2026, now=_AS_OF_2026_10_31
+        )
+
+        assert client.elo_weeks == [2]
+        assert client.advanced_weeks == [2]
