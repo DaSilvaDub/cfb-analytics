@@ -555,10 +555,9 @@ def parse_advanced_rows(row: dict[str, Any], *, week: int, as_of_utc: str) -> li
 
 
 def parse_rankings(row: dict[str, Any], *, as_of_utc: str) -> list[dict[str, Any]]:
-    """Flatten one CFBD ``/rankings`` week payload into ``team_polls`` rows.
+    """Flatten one CFBD ``/rankings`` week payload into one row per rank.
 
-    Each payload element is a week containing nested polls and ranks. Computer
-    polls are stored too; slate selection only reads AP.
+    Each payload element is a week containing nested polls and ranks.
     """
     season = _as_int(row.get("season") or row.get("year"), "season")
     week = _as_int(row.get("week"), "week")
