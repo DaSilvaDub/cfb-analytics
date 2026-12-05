@@ -181,6 +181,53 @@ def elo_weeks_due(
     return {week: as_of for week, as_of in weekly_cutoffs.items() if week <= current}
 
 
+def _elo_week_stored(
+    conn: sqlite3.Connection, season: int, week: int, season_type: str
+) -> bool:
+    """True when this week already has weekly Elo stored for ``season_type``.
+
+    Week numbers repeat across season types, so a regular week must not count
+    as the postseason week of the same number.
+    """
+    row = conn.execute(
+        """SELECT 1 FROM team_ratings
+           WHERE source = 'elo_cfbd' AND season = ? AND week = ?
+             AND season_type = ? AND snapshot_scope = 'weekly'
+           LIMIT 1""",
+        (season, week, season_type),
+    ).fetchone()
+    return row is not None
+
+
+def _advanced_week_stored(conn: sqlite3.Connection, season: int, week: int) -> bool:
+    """True when this week already has an advanced-stat snapshot stored."""
+    row = conn.execute(
+        """SELECT 1 FROM team_season_advanced
+           WHERE season = ? AND week = ?
+           LIMIT 1""",
+        (season, week),
+    ).fetchone()
+    return row is not None
+
+
+def _week_games_complete(
+    conn: sqlite3.Connection, season: int, week: int, season_type: str
+) -> bool:
+    """True when the week has no game still marked incomplete.
+
+    Same cut as the box ingest: a completed game's stored snapshot is final,
+    and a week that still has an unplayed game can still move.
+    """
+    pending = conn.execute(
+        """SELECT 1 FROM games
+           WHERE source = 'cfbd' AND season = ? AND season_type = ?
+             AND week = ? AND COALESCE(completed, 0) = 0
+           LIMIT 1""",
+        (season, season_type, week),
+    ).fetchone()
+    return pending is None
+
+
 def _check_season(rows: Iterable[dict[str, Any]], year: int, endpoint: str) -> None:
     wrong = sorted({int(row["season"]) for row in rows if int(row["season"]) != year})
     if wrong:
@@ -387,8 +434,12 @@ def backfill_elo(
     calls and time for data that is already correct in the store.
 
     Weeks whose games are still in the future on the US Eastern calendar are
-    not requested. The as-of stamp for a week that is requested is unchanged
-    (latest kickoff that week, plus one day).
+    not requested. A week that already has stored weekly Elo is not requested
+    again once every game in that week is completed. The daily workflow
+    restores the database and not ``data/cache``, so the HTTP TTL does not
+    cover the next run. An in-progress week is still requested. The as-of
+    stamp for a week that is requested is unchanged (latest kickoff that week,
+    plus one day).
     """
     if start_year > end_year:
         raise SchemaError("start_year must be less than or equal to end_year")
@@ -405,6 +456,10 @@ def backfill_elo(
             due = elo_weeks_due(conn, year, weekly_cutoffs, now=now)
 
             for week, as_of_utc in sorted(due.items()):
+                if _elo_week_stored(conn, year, week, season_type) and _week_games_complete(
+                    conn, year, week, season_type
+                ):
+                    continue
                 written, skipped = _backfill_elo_week(
                     conn, client, run, resolver,
                     year=year, week=week, as_of_utc=as_of_utc, season_type=season_type,
@@ -454,10 +509,11 @@ def backfill_advanced(
     remains the historical loader and still walks every stored week; this
     entry point uses the same US Eastern week filter as ``backfill_elo``, so
     a morning run does not request weeks whose games are all still ahead of
-    ``now``. The as-of stamp for a week that is requested is unchanged
-    (latest kickoff that week, plus one day).
-
-    Re-fetching a week replaces the stored snapshot for each team and side.
+    ``now``. A week that already has a stored advanced snapshot is not
+    requested again once every game in that week is completed, for the same
+    reason as Elo: the HTTP cache does not survive the workflow restore. An
+    in-progress week is still requested. The as-of stamp for a week that is
+    requested is unchanged (latest kickoff that week, plus one day).
     """
     if start_year > end_year:
         raise SchemaError("start_year must be less than or equal to end_year")
@@ -474,6 +530,10 @@ def backfill_advanced(
             due = elo_weeks_due(conn, year, weekly_cutoffs, now=now)
 
             for week, as_of_utc in sorted(due.items()):
+                if _advanced_week_stored(conn, year, week) and _week_games_complete(
+                    conn, year, week, "regular"
+                ):
+                    continue
                 written, skipped = _backfill_advanced_week(
                     conn,
                     client,

@@ -33,6 +33,9 @@ from cfb_analytics.errors import AuthRequiredError, SourceError, UnknownLeagueEr
 
 MODE_ENV_VAR = "CFB_HTTP_MODE"
 RETRYABLE_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504})
+# Upstream reasons such as "Monthly call quota exceeded" live in the body.
+# Keep a prefix of it; a quota HTML page must not land whole in the log.
+_ERROR_BODY_LIMIT = 200
 # A 429's Retry-After is waited out, but never longer than this. Three attempts
 # therefore cannot sleep for more than two minutes on one URL.
 MAX_RETRY_AFTER_SECONDS = 60.0
@@ -91,6 +94,31 @@ def retry_after_seconds(
 
 def cache_key(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def _http_error_detail(exc: urllib.error.HTTPError) -> str:
+    """``HTTP {code}`` plus a truncated response body, when the body is text.
+
+    The status line alone hides CFBD's quota message. Request headers stay
+    out of the string.
+    """
+    detail = f"HTTP {exc.code}"
+    try:
+        raw = exc.read(4096)
+    except (OSError, ValueError):
+        return detail
+    if isinstance(raw, str):
+        text = raw
+    elif isinstance(raw, (bytes, bytearray)):
+        text = bytes(raw).decode("utf-8", errors="replace")
+    else:
+        return detail
+    text = " ".join(text.split())
+    if not text:
+        return detail
+    if len(text) > _ERROR_BODY_LIMIT:
+        text = text[:_ERROR_BODY_LIMIT] + "..."
+    return f"{detail}: {text}"
 
 
 @dataclass
@@ -191,7 +219,7 @@ class HttpClient:
                 self._write_cache(url, payload)
                 return payload
             except urllib.error.HTTPError as exc:
-                last_detail = f"HTTP {exc.code}"
+                last_detail = _http_error_detail(exc)
                 retry_exc = exc
                 if exc.code in (401, 403):
                     raise AuthRequiredError(
