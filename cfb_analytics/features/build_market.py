@@ -18,6 +18,7 @@ from cfb_analytics import config
 from cfb_analytics.errors import LeakageError
 from cfb_analytics.features import market
 from cfb_analytics.features.asof import reader_for_game
+from cfb_analytics.utils import book_name
 
 
 @dataclass
@@ -228,7 +229,7 @@ def _representative(rows: list[Mapping[str, Any]]) -> Mapping[str, Any] | None:
         by_line[row.get("line")].append(row)
     best_line = max(
         by_line.values(),
-        key=lambda group: (len({str(r["book"]).upper() for r in group}), -abs(_line_of(group))),
+        key=lambda group: (len({book_name(r["book"]) for r in group}), -abs(_line_of(group))),
     )
     return best_line[0]
 

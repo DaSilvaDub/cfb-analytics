@@ -81,6 +81,14 @@ def weekday_matches_feed(kickoff_utc: str, day_of_week: Any) -> bool | None:
     return parsed.weekday() == expected
 
 
+def book_name(value: Any) -> str:
+    """Upper-case book id with internal spaces removed.
+
+    CFBD has stored one book as both ``DRAFT KINGS`` and ``DRAFTKINGS``.
+    """
+    return "".join(str(value or "").split()).upper()
+
+
 def stable_id(*parts: Any) -> str:
     """Deterministic id from its parts.
 
