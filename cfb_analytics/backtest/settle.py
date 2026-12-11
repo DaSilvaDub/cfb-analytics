@@ -523,14 +523,26 @@ def settle_slate(
 
 
 def completed_slate_dates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    lookback_days: int = 8,
+    since: str | None = None,
 ) -> list[str]:
-    """Eastern slate dates in the lookback that have at least one final score."""
+    """Eastern slate dates with a final score, from ``since`` or the lookback through today.
+
+    Omit ``since`` and the start stays ``lookback_days`` before today (default 8).
+    A later ``settle-recent`` cannot see an outage that has already aged out of
+    that window unless the caller passes the first missed slate.
+    """
     moment = now or datetime.now(FOOTBALL_TZ)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=FOOTBALL_TZ)
     today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
-    start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
+    if since is None:
+        start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
+    else:
+        start = since
     rows = conn.execute(
         """SELECT DISTINCT football_date FROM games
            WHERE completed = 1 AND football_date IS NOT NULL
@@ -542,10 +554,16 @@ def completed_slate_dates(
 
 
 def settle_completed_slates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    lookback_days: int = 8,
+    since: str | None = None,
 ) -> list[SlateSettlement]:
     """Settle each recent slate that has a final score. Empty means nothing to settle."""
     return [
         settle_slate(conn, slate)
-        for slate in completed_slate_dates(conn, now=now, lookback_days=lookback_days)
+        for slate in completed_slate_dates(
+            conn, now=now, lookback_days=lookback_days, since=since
+        )
     ]

@@ -103,3 +103,93 @@ def argparse_namespace():
     import argparse
 
     return argparse.Namespace()
+
+
+class _FrozenNow(datetime):
+    """Wall clock for the lookback: 2026-12-11, eight days after 2026-12-03."""
+
+    @classmethod
+    def now(cls, tz=None):
+        fixed = datetime(2026, 12, 11, 12, tzinfo=FOOTBALL_TZ)
+        if tz is None:
+            return fixed.replace(tzinfo=None)
+        return fixed.astimezone(tz)
+
+
+def _completed_ml(
+    conn: sqlite3.Connection, *, slate: str, game_id: str, kickoff: str, as_of: str
+) -> None:
+    now = "2026-11-01T00:00:00+00:00"
+    for tid, school, alias in (("cfbd:1", "Home U", "HOME"), ("cfbd:2", "Away U", "AWAY")):
+        conn.execute(
+            """INSERT OR IGNORE INTO teams (team_id, school, alias, first_seen_utc, last_seen_utc)
+               VALUES (?, ?, ?, ?, ?)""",
+            (tid, school, alias, now, now),
+        )
+    store.upsert_cfbd_game(
+        conn,
+        {
+            "game_id": game_id,
+            "season": 2026,
+            "football_date": slate,
+            "kickoff_utc": kickoff,
+            "home_team_id": "cfbd:1",
+            "away_team_id": "cfbd:2",
+            "home_points": 31,
+            "away_points": 17,
+            "completed": 1,
+            "status": "completed",
+        },
+    )
+    conn.execute(
+        """INSERT INTO market_consensus
+           (game_id, market, side, line, as_of_utc, anchor, consensus_price, prob_shin, n_books)
+           VALUES (?, 'ML', 'HOME', 0.0, ?, 'all_books', -230, 0.70, 5)""",
+        (game_id, as_of),
+    )
+    conn.execute(
+        """INSERT INTO market_consensus
+           (game_id, market, side, line, as_of_utc, anchor, consensus_price, prob_shin, n_books)
+           VALUES (?, 'ML', 'AWAY', 0.0, ?, 'all_books', 190, 0.30, 5)""",
+        (game_id, as_of),
+    )
+    conn.commit()
+
+
+def test_settle_recent_since_grades_slates_outside_the_lookback(
+    capsys, monkeypatch, tmp_path
+) -> None:
+    """Nov 12-25 sit outside every later 8-day window. ``--since`` is how they get graded.
+
+    The default lookback still stops at eight days. A date inside that window
+    is graded either way.
+    """
+    path = tmp_path / "cfb.sqlite3"
+    with db.open_db(path) as conn:
+        _completed_ml(
+            conn,
+            slate="2026-11-15",
+            game_id="g-outage",
+            kickoff="2026-11-15T20:00:00+00:00",
+            as_of="2026-11-15T12:00:00+00:00",
+        )
+        _completed_ml(
+            conn,
+            slate="2026-12-08",
+            game_id="g-recent",
+            kickoff="2026-12-08T20:00:00+00:00",
+            as_of="2026-12-08T12:00:00+00:00",
+        )
+    monkeypatch.setattr("cfb_analytics.paths.database_path", lambda: path)
+    monkeypatch.setattr("cfb_analytics.backtest.settle.datetime", _FrozenNow)
+
+    assert cli.main(["settle-recent"]) == 0
+    default_out = capsys.readouterr().out
+    assert "SLATE SETTLEMENT REPORT - 2026-12-08" in default_out
+    assert "2026-11-15" not in default_out
+
+    assert cli.main(["settle-recent", "--since", "2026-11-12"]) == 0
+    since_out = capsys.readouterr().out
+    assert "SLATE SETTLEMENT REPORT - 2026-11-15" in since_out
+    assert "SLATE SETTLEMENT REPORT - 2026-12-08" in since_out
+    assert "Overall Favorite Record: 1/1" in since_out

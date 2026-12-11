@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 
 from cfb_analytics import daily
+from cfb_analytics.backtest.settle import settle_slate
 from cfb_analytics.errors import AuthRequiredError
 from cfb_analytics.ingest import store
 from cfb_analytics.ingest.cfbd_lines import (
@@ -15,6 +16,7 @@ from cfb_analytics.ingest.cfbd_lines import (
     parse_line_rows,
     parse_movement_rows,
 )
+from cfb_analytics.sources.outlier import OddsRow
 from cfb_analytics.utils import FOOTBALL_TZ
 
 STAMP = "2026-09-04T11:00:00+00:00"
@@ -132,6 +134,75 @@ def cfbd_game(**overrides):
     }
     row.update(overrides)
     return row
+
+
+def _completed_priced_game(
+    conn,
+    *,
+    game_id: str,
+    slate: str,
+    kickoff: str,
+    captured: str,
+    source: str = "cfbd",
+    movement: bool = False,
+) -> None:
+    """Three priced moneyline books, the live consensus floor, plus optional CLV."""
+    store.upsert_cfbd_game(
+        conn,
+        {
+            "game_id": game_id,
+            "season": 2026,
+            "week": 15,
+            "season_type": "regular",
+            "kickoff_utc": kickoff,
+            "football_date": slate,
+            "home_team_id": "h",
+            "away_team_id": "a",
+            "home_points": 31,
+            "away_points": 17,
+            "completed": 1,
+            "status": "completed",
+        },
+    )
+    books = (("BOVADA", -260, 210), ("DRAFTKINGS", -250, 200), ("FANDUEL", -270, 220))
+    rows = []
+    for book, home_price, away_price in books:
+        for side, price in (("HOME", home_price), ("AWAY", away_price)):
+            rows.append(
+                OddsRow(
+                    game_id=game_id,
+                    market_id=None,
+                    book=book,
+                    market="ML",
+                    side=side,
+                    line=0.0,
+                    price_american=price,
+                    price_decimal=None,
+                    is_primary=True,
+                    captured_utc=captured,
+                    source=source,
+                )
+            )
+    store.insert_odds(conn, rows)
+    if movement:
+        conn.execute(
+            """INSERT INTO line_movement
+               (game_id, market, side, as_of_utc, open_line, current_line,
+                move_magnitude, move_direction, rlm_flag, rlm_basis)
+               VALUES (?, 'SPREAD', 'HOME', ?, -3.0, -6.5, -3.5, 'toward', 0, 'line_only')""",
+            (game_id, captured),
+        )
+
+
+def _consensus_rows(conn, slate: str) -> int:
+    return int(
+        conn.execute(
+            """SELECT COUNT(*) AS n FROM market_consensus c
+               JOIN games g ON g.game_id = c.game_id
+               WHERE g.football_date = ?""",
+            (slate,),
+        ).fetchone()["n"]
+    )
 
 
 class TestIngestLines:
@@ -295,6 +366,64 @@ class TestDailyDegradation:
         report = daily.run_daily(
             seeded, with_outlier=False, now=datetime(2026, 9, 4, 12, tzinfo=FOOTBALL_TZ))
         assert report.games == 1
+
+    def test_completed_slate_with_stored_odds_and_no_consensus_is_built(
+        self, conn, monkeypatch
+    ):
+        """Dec 4's morning died after lines landed. The next run is Dec 11.
+
+        Lines already wrote spread movement, so settle prints CLV. The slate
+        is outside today..+5, so consensus was never built and the moneyline
+        section is missing. A post-kickoff capture and a historical-only slate
+        are not that gap.
+        """
+        store.upsert_team(
+            conn, {"team_id": "h", "school": "Tulsa", "alias": "TLSA", "market": "Tulsa"}
+        )
+        store.upsert_team(
+            conn,
+            {"team_id": "a", "school": "Oklahoma State", "alias": "OKST", "market": "Okla St"},
+        )
+        _completed_priced_game(
+            conn,
+            game_id="g-dec4",
+            slate="2026-12-04",
+            kickoff="2026-12-04T23:30:00+00:00",
+            captured="2026-12-04T16:00:00+00:00",
+            movement=True,
+        )
+        _completed_priced_game(
+            conn,
+            game_id="g-late",
+            slate="2026-12-03",
+            kickoff="2026-12-03T23:30:00+00:00",
+            captured="2026-12-04T05:00:00+00:00",
+        )
+        _completed_priced_game(
+            conn,
+            game_id="g-hist",
+            slate="2026-12-02",
+            kickoff="2026-12-02T23:30:00+00:00",
+            captured="2026-12-02T16:00:00+00:00",
+            source="cfbd_historical",
+        )
+        now = datetime(2026, 12, 11, 12, tzinfo=FOOTBALL_TZ)
+        assert daily.slates_in_window(conn, now=now) == []
+        monkeypatch.setattr(daily.config, "has_cfbd_key", lambda: False)
+        report = daily.run_daily(
+            conn,
+            with_outlier=False,
+            with_weather=False,
+            now=now,
+        )
+        settlement = settle_slate(conn, "2026-12-04")
+        assert settlement.ml_fav_total == 1
+        text = settlement.as_text()
+        assert "Moneyline Consensus Favorite Accuracy" in text
+        assert "Closing Line Value & Movement Audit" in text
+        assert report.slates == []
+        assert _consensus_rows(conn, "2026-12-03") == 0
+        assert _consensus_rows(conn, "2026-12-02") == 0
 
 
 class TestProvenance:

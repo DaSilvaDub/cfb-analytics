@@ -185,6 +185,43 @@ def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -
     return [str(row["football_date"]) for row in rows]
 
 
+def slates_missing_consensus(
+    conn: sqlite3.Connection, *, now: datetime | None = None
+) -> list[str]:
+    """Completed slates with stored pre-kickoff odds and no consensus row.
+
+    The morning build only covers today through the operating window, so a
+    slate whose run died after lines landed never gets a moneyline grade.
+    ``cfbd_historical`` belongs to ``backfill-lines``, which may use a lower
+    book floor than this live build.
+    """
+    from cfb_analytics.ingest.cfbd_lines_historical import SOURCE as historical_source
+
+    moment = now or datetime.now(FOOTBALL_TZ)
+    today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+    rows = conn.execute(
+        """SELECT DISTINCT g.football_date
+           FROM games g
+           WHERE g.completed = 1
+             AND g.football_date IS NOT NULL
+             AND g.football_date < ?
+             AND EXISTS (
+                 SELECT 1 FROM odds_snapshots o
+                 WHERE o.game_id = g.game_id
+                   AND o.captured_utc < g.kickoff_utc
+                   AND o.source != ?
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM market_consensus c
+                 JOIN games s ON s.game_id = c.game_id
+                 WHERE s.football_date = g.football_date
+             )
+           ORDER BY g.football_date""",
+        (today, historical_source),
+    ).fetchall()
+    return [str(row["football_date"]) for row in rows]
+
+
 def games_for_season(conn: sqlite3.Connection, season: int) -> int:
     return int(
         conn.execute("SELECT COUNT(*) AS n FROM games WHERE season = ?", (season,)).fetchone()["n"]
@@ -973,15 +1010,18 @@ def run_daily(
     if report.slates and with_weather:
         _run_weather(conn, report, report.slates)
 
-    if report.slates:
+    # Consensus only. Weather, the OVER board, and the slate report stay on the window.
+    market_slates = [*report.slates, *slates_missing_consensus(conn, now=moment)]
+    if market_slates:
         from cfb_analytics.features.build_market import build_market_for_slate
 
-        for slate in report.slates:
+        for slate in market_slates:
             summary = build_market_for_slate(conn, slate)
             report.market_rows += summary.consensus_rows
             report.movement_rows += summary.movement_rows
             report.games += summary.games
 
+    if report.slates:
         _freeze_over_boards(conn, report, report.slates, moment)
         _run_slate_reports(conn, report, report.slates)
 
