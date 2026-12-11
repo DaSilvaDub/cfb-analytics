@@ -62,6 +62,10 @@ class TestParseLineRows:
         rows = parse_line_rows("g1", provider(), STAMP)
         assert {r.book for r in rows} == {"BOVADA"}
 
+    def test_spaced_provider_is_stored_as_one_book_name(self):
+        rows = parse_line_rows("g1", provider(provider="Draft Kings"), STAMP)
+        assert {r.book for r in rows} == {"DRAFTKINGS"}
+
     def test_row_without_a_provider_is_dropped(self):
         assert parse_line_rows("g1", provider(provider=""), STAMP) == []
 

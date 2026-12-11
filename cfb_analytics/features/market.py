@@ -28,7 +28,7 @@ from typing import Any
 
 from cfb_analytics.errors import DevigError
 from cfb_analytics.models import devig
-from cfb_analytics.utils import implied_probability
+from cfb_analytics.utils import book_name, implied_probability
 
 FLAG_NO_SHARP_ANCHOR = "no_sharp_anchor"
 FLAG_THIN_MARKET = "thin_market"
@@ -177,10 +177,10 @@ def build_consensus(
     if not priced:
         return None
 
-    sharp_set = {b.upper() for b in sharp_books}
+    sharp_set = {book_name(b) for b in sharp_books}
 
-    sharp_rows = [r for r in priced if str(r["book"]).upper() in sharp_set]
-    sharp_book_count = len({str(r["book"]).upper() for r in sharp_rows})
+    sharp_rows = [r for r in priced if book_name(r["book"]) in sharp_set]
+    sharp_book_count = len({book_name(r["book"]) for r in sharp_rows})
     if sharp_book_count >= min_sharp_books:
         selected, anchor = sharp_rows, "sharp"
     else:
@@ -191,7 +191,7 @@ def build_consensus(
     for row in selected:
         by_side.setdefault(str(row["side"]).upper(), []).append(row)
 
-    n_books = len({str(r["book"]).upper() for r in selected})
+    n_books = len({book_name(r["book"]) for r in selected})
     if n_books < min_books_for_consensus:
         flags.append(FLAG_THIN_MARKET)
     if n_books == 1:
@@ -218,7 +218,7 @@ def build_consensus(
     # price was -10000.
     per_book: dict[str, dict[str, float]] = {}
     for row in selected:
-        book = str(row["book"]).upper()
+        book = book_name(row["book"])
         prob = _probability(row["price_american"])
         if prob is not None:
             per_book.setdefault(book, {})[str(row["side"]).upper()] = prob
@@ -294,20 +294,21 @@ def build_consensus(
     priced_sides = side_names
     consensus_prices: dict[str, int] = {}
     for name in side_names:
-        # Consensus price is the median across the SAME two-sided book set, so
-        # the displayed price and the fair probability describe one market.
-        prices = [
-            int(r["price_american"]) for r in by_side[name]
-            if str(r["book"]).upper() in two_sided
-        ]
-        median_price = _median_american(prices)
+        # One price per book. A second spelling of the same book must not
+        # take a second vote in the median.
+        prices_by_book: dict[str, int] = {}
+        for row in by_side[name]:
+            book = book_name(row["book"])
+            if book in two_sided:
+                prices_by_book[book] = int(row["price_american"])
+        median_price = _median_american(list(prices_by_book.values()))
         if median_price is not None:
             consensus_prices[name] = median_price
 
     sides = []
     for index, name in enumerate(priced_sides):
         best_price, best_book = _best(
-            [(int(r["price_american"]), str(r["book"])) for r in by_side[name]]
+            [(int(r["price_american"]), book_name(r["book"])) for r in by_side[name]]
         )
         sides.append(
             SideQuote(
@@ -316,7 +317,7 @@ def build_consensus(
                 consensus_price=consensus_prices[name],
                 best_price=best_price,
                 best_book=best_book,
-                n_books=len({str(r["book"]).upper() for r in by_side[name]}),
+                n_books=len({book_name(r["book"]) for r in by_side[name]}),
                 probs={method: values[index] for method, values in all_probs.items()},
             )
         )

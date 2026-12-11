@@ -68,6 +68,23 @@ class TestConsensusPersistence:
         sides = {r["side"] for r in seeded.execute("SELECT side FROM market_consensus")}
         assert sides == {"HOME", "AWAY"}
 
+    def test_one_capture_with_both_draftkings_spellings_has_n_books_1(self, seeded):
+        """Stored DRAFT KINGS and DRAFTKINGS in one capture are one book."""
+        store.insert_odds(seeded, [
+            odds("DRAFT KINGS", "HOME", -250, BEFORE),
+            odds("DRAFT KINGS", "AWAY", 205, BEFORE),
+            odds("DRAFTKINGS", "HOME", -255, BEFORE),
+            odds("DRAFTKINGS", "AWAY", 210, BEFORE),
+        ])
+        build_market_for_slate(seeded, SLATE)
+        rows = seeded.execute(
+            "SELECT side, n_books, consensus_price FROM market_consensus"
+        ).fetchall()
+        assert {r["n_books"] for r in rows} == {1}
+        home = next(r for r in rows if r["side"] == "HOME")
+        # One book keeps its own price. A two-book median of -250 and -255 is -252.
+        assert home["consensus_price"] in (-250, -255)
+
     def test_stores_all_three_devig_methods(self, seeded):
         store.insert_odds(seeded, [
             odds("A", "HOME", -200, BEFORE), odds("A", "AWAY", 170, BEFORE),

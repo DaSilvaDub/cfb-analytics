@@ -37,7 +37,7 @@ from cfb_analytics.ingest.cfbd_lines import (
     parse_movement_rows,
 )
 from cfb_analytics.sources.outlier import OddsRow
-from cfb_analytics.utils import american_to_decimal, football_date, to_utc_iso
+from cfb_analytics.utils import american_to_decimal, book_name, football_date, to_utc_iso
 
 SOURCE = "cfbd_historical"
 
@@ -112,7 +112,7 @@ def parse_open_rows(
     captured_utc: str,
 ) -> list[OddsRow]:
     """Open-role rows: spreadOpen / overUnderOpen only. No moneyline open."""
-    provider = str(provider_row.get("provider") or "").strip().upper()
+    provider = book_name(provider_row.get("provider"))
     if not provider:
         return []
 
@@ -138,7 +138,7 @@ def parse_close_rows(
     captured_utc: str,
 ) -> list[OddsRow]:
     """Close-role rows: spread / total / both moneylines when present."""
-    provider = str(provider_row.get("provider") or "").strip().upper()
+    provider = book_name(provider_row.get("provider"))
     if not provider:
         return []
 
@@ -232,7 +232,7 @@ def ingest_historical_lines(
         for provider_row in providers:
             if not isinstance(provider_row, dict):
                 continue
-            name = str(provider_row.get("provider") or "").strip().upper()
+            name = book_name(provider_row.get("provider"))
             if name:
                 summary.providers.add(name)
 
@@ -377,7 +377,7 @@ def probe_lines_coverage(
             for provider_row in lines:
                 if not isinstance(provider_row, dict):
                     continue
-                name = str(provider_row.get("provider") or "").strip().upper()
+                name = book_name(provider_row.get("provider"))
                 if not name:
                     continue
                 providers.add(name)

@@ -26,7 +26,7 @@ from typing import Any, Protocol
 from cfb_analytics.errors import SchemaError
 from cfb_analytics.ingest import store
 from cfb_analytics.sources.outlier import OddsRow
-from cfb_analytics.utils import american_to_decimal, football_date, stable_id, to_utc_iso
+from cfb_analytics.utils import american_to_decimal, book_name, football_date, stable_id, to_utc_iso
 
 SOURCE = "cfbd"
 
@@ -131,7 +131,7 @@ def parse_line_rows(
     juice. They are stored so movement can be measured; the devig layer skips
     them because it requires two priced sides.
     """
-    provider = str(provider_row.get("provider") or "").strip().upper()
+    provider = book_name(provider_row.get("provider"))
     if not provider:
         return []
 
@@ -173,7 +173,7 @@ def parse_movement_rows(
     as_of_utc: str,
 ) -> list[dict[str, Any]]:
     """Open-to-current movement, straight from CFBD's own opening fields."""
-    provider = str(provider_row.get("provider") or "").strip().upper()
+    provider = book_name(provider_row.get("provider"))
     if not provider:
         return []
 
@@ -249,7 +249,7 @@ def ingest_lines(
         for provider_row in providers:
             if not isinstance(provider_row, dict):
                 continue
-            name = str(provider_row.get("provider") or "").strip().upper()
+            name = book_name(provider_row.get("provider"))
             if name:
                 summary.providers.add(name)
             summary.odds_rows += store.insert_odds(
