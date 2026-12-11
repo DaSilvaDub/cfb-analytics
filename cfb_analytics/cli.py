@@ -1052,15 +1052,25 @@ def _cmd_settle(args: argparse.Namespace) -> int:
 
 def _cmd_settle_recent(args: argparse.Namespace) -> int:
     """Settle slates that already have final scores. Nothing to settle is success."""
+    from datetime import date
+
     from cfb_analytics.backtest.settle import settle_completed_slates
     from cfb_analytics.features.over_confidence import settle_over_board
+
+    raw_since = getattr(args, "since", None)
+    since = raw_since if isinstance(raw_since, str) else None
+    if since is not None:
+        try:
+            date.fromisoformat(since)
+        except ValueError as exc:
+            raise SchemaError("--since must be YYYY-MM-DD") from exc
 
     paths.ensure_dirs()
     if not paths.database_path().exists():
         print("nothing to settle")
         return 0
     with db.open_db() as conn:
-        settlements = settle_completed_slates(conn)
+        settlements = settle_completed_slates(conn, since=since)
         if not settlements:
             print("nothing to settle")
             return 0
@@ -1848,6 +1858,11 @@ def build_parser() -> argparse.ArgumentParser:
     settle_recent = sub.add_parser(
         "settle-recent",
         help="settle recent completed slates; exits 0 when there is nothing to settle",
+    )
+    settle_recent.add_argument(
+        "--since",
+        default=None,
+        help="grade completed slates from this YYYY-MM-DD through today (default: 8-day lookback)",
     )
     settle_recent.set_defaults(func=_cmd_settle_recent)
 
