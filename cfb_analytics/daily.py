@@ -170,12 +170,18 @@ def daily_exit_code(report: DailyReport) -> int:
     return 0 if report.ok else 1
 
 
-def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
-    """Stored slate dates from today up to the operating-window horizon."""
+def _football_window(now: datetime | None = None) -> tuple[str, str]:
+    """Eastern today and the last slate date inside the operating window."""
     horizon_days = int(config.settings()["market"].get("max_days_to_kickoff_for_report", 5))
     moment = now or datetime.now(FOOTBALL_TZ)
     today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
     latest = (moment + timedelta(days=horizon_days)).astimezone(FOOTBALL_TZ).date().isoformat()
+    return today, latest
+
+
+def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
+    """Stored slate dates from today up to the operating-window horizon."""
+    today, latest = _football_window(now)
     rows = conn.execute(
         """SELECT DISTINCT football_date FROM games
            WHERE football_date >= ? AND football_date <= ?
@@ -332,30 +338,19 @@ def _run_cfbd_elo(
         report.outcomes.append(SourceOutcome("elo", "failed", str(exc)[:200]))
 
 
-def _schedule_weeks_to_refresh(games: list[dict[str, Any]], today: str) -> set[int]:
-    """Current Eastern week and the next stored week.
+def _schedule_games_to_refresh(
+    games: list[dict[str, Any]], today: str, latest: str
+) -> list[dict[str, Any]]:
+    """Games inside the Eastern window, every season_type.
 
-    Games whose football_date is still ahead of ``today`` are not current.
-    When nothing has started, the earliest stored week is current.
+    Postseason weeks restart at 1, so week 1 is not after regular week 15.
+    The football date is what puts a bowl on the refresh, not the week number.
     """
-    dated = [
+    return [
         game
         for game in games
-        if game.get("week") is not None and game.get("football_date")
+        if game.get("football_date") and today <= str(game["football_date"]) <= latest
     ]
-    weeks = sorted({int(game["week"]) for game in dated})
-    started = [int(game["week"]) for game in dated if str(game["football_date"]) <= today]
-    if started:
-        current = max(started)
-    elif weeks:
-        current = weeks[0]
-    else:
-        return set()
-    later = [week for week in weeks if week > current]
-    selected = {current}
-    if later:
-        selected.add(later[0])
-    return selected
 
 
 def _run_refresh_scores(
@@ -365,10 +360,10 @@ def _run_refresh_scores(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Refresh final scores, and kickoffs for the current and next week.
+    """Refresh final scores, and kickoffs inside the Eastern operating window.
 
-    The schedule used to be written once. Later CFBD kickoff changes, including
-    a startTimeTBD placeholder replaced by a real clock time, never landed.
+    A startTimeTBD placeholder has to be replaced when CFBD publishes a clock
+    time. Postseason weeks restart at 1, so the window is the football date.
     """
     if not config.has_cfbd_key():
         return
@@ -378,20 +373,18 @@ def _run_refresh_scores(
 
         client = CFBDClient()
         raw_games = client.fetch_games(season, refresh=True)
-        moment = now or datetime.now(FOOTBALL_TZ)
-        today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+        today, latest = _football_window(now)
         parsed_games = [parse_game(raw) for raw in raw_games]
         completed_count = 0
         for raw, parsed in zip(raw_games, parsed_games, strict=True):
             if raw.get("completed"):
                 store.upsert_cfbd_game(conn, parsed)
                 completed_count += 1
-        weeks = _schedule_weeks_to_refresh(parsed_games, today)
+        chosen = _schedule_games_to_refresh(parsed_games, today, latest)
         refreshed = 0
-        for parsed in parsed_games:
-            if parsed.get("week") in weeks:
-                store.upsert_cfbd_game(conn, parsed)
-                refreshed += 1
+        for parsed in chosen:
+            store.upsert_cfbd_game(conn, parsed)
+            refreshed += 1
         if completed_count > 0:
             report.outcomes.append(
                 SourceOutcome(
@@ -405,7 +398,7 @@ def _run_refresh_scores(
             SourceOutcome(
                 "schedule",
                 "ok",
-                f"refreshed {refreshed} games in weeks {sorted(weeks)}",
+                f"refreshed {refreshed} games from {today} through {latest}",
                 rows=refreshed,
             )
         )
