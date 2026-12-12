@@ -12,6 +12,7 @@ import math
 import sqlite3
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from cfb_analytics import config
@@ -499,32 +500,3 @@ def is_off_day(conn: sqlite3.Connection, slate_date: str, *, window_days: int = 
         "SELECT COUNT(*) AS n FROM games WHERE football_date BETWEEN ? AND ?", (lo, hi)
     ).fetchone()["n"]
     return bool(nearby)
-
-
-def completed_slate_dates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
-) -> list[str]:
-    """Eastern slate dates in the lookback that have at least one final score."""
-    moment = now or datetime.now(FOOTBALL_TZ)
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=FOOTBALL_TZ)
-    today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
-    start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
-    rows = conn.execute(
-        """SELECT DISTINCT football_date FROM games
-           WHERE completed = 1 AND football_date IS NOT NULL
-             AND football_date >= ? AND football_date <= ?
-           ORDER BY football_date""",
-        (start, today),
-    ).fetchall()
-    return [str(row["football_date"]) for row in rows]
-
-
-def settle_completed_slates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
-) -> list[SlateSettlement]:
-    """Settle each recent slate that has a final score. Empty means nothing to settle."""
-    return [
-        settle_slate(conn, slate)
-        for slate in completed_slate_dates(conn, now=now, lookback_days=lookback_days)
-    ]
