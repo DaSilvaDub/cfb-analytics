@@ -477,3 +477,54 @@ def settle_slate(
         team_props_evaluated=tp_total,
         clv_summary=clv_summary,
     )
+
+
+def is_off_day(conn: sqlite3.Connection, slate_date: str, *, window_days: int = 7) -> bool:
+    """True when ``slate_date`` has no games but the schedule is known around it.
+
+    A date with zero games inside a window that does hold games is a real off day
+    (a December Wednesday, a bye week), so there is nothing to settle. A date whose
+    whole window is empty looks like a missing ingest and stays a failure, so the
+    caller can still point at ``backfill-cfbd``.
+    """
+    on_day = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date = ?", (slate_date,)
+    ).fetchone()["n"]
+    if on_day:
+        return False
+    day = datetime.strptime(slate_date, "%Y-%m-%d")
+    lo = (day - timedelta(days=window_days)).strftime("%Y-%m-%d")
+    hi = (day + timedelta(days=window_days)).strftime("%Y-%m-%d")
+    nearby = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date BETWEEN ? AND ?", (lo, hi)
+    ).fetchone()["n"]
+    return bool(nearby)
+
+
+def completed_slate_dates(
+    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+) -> list[str]:
+    """Eastern slate dates in the lookback that have at least one final score."""
+    moment = now or datetime.now(FOOTBALL_TZ)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=FOOTBALL_TZ)
+    today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+    start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
+    rows = conn.execute(
+        """SELECT DISTINCT football_date FROM games
+           WHERE completed = 1 AND football_date IS NOT NULL
+             AND football_date >= ? AND football_date <= ?
+           ORDER BY football_date""",
+        (start, today),
+    ).fetchall()
+    return [str(row["football_date"]) for row in rows]
+
+
+def settle_completed_slates(
+    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+) -> list[SlateSettlement]:
+    """Settle each recent slate that has a final score. Empty means nothing to settle."""
+    return [
+        settle_slate(conn, slate)
+        for slate in completed_slate_dates(conn, now=now, lookback_days=lookback_days)
+    ]
