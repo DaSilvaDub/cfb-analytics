@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from cfb_analytics import db, paths
-from cfb_analytics.backtest.settle import settle_slate
+from cfb_analytics.backtest.settle import is_off_day, settle_slate
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,6 +47,10 @@ def main() -> int:
             "SELECT COUNT(*) AS n FROM games WHERE football_date = ? AND completed = 1",
             (args.date,),
         ).fetchone()["n"]
+
+        if scored_games == 0 and is_off_day(conn, args.date):
+            print(f"No games were scheduled for {args.date} (off day). Nothing to settle.")
+            return 0
 
         if scored_games == 0:
             print(

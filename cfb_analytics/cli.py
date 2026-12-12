@@ -999,7 +999,7 @@ def _cmd_mispriced(args: argparse.Namespace) -> int:
 
 def _cmd_settle(args: argparse.Namespace) -> int:
     """Settle pre-game market consensus against actual game scores."""
-    from cfb_analytics.backtest.settle import settle_slate
+    from cfb_analytics.backtest.settle import is_off_day, settle_slate
 
     paths.ensure_dirs()
     if not paths.database_path().exists():
@@ -1011,6 +1011,13 @@ def _cmd_settle(args: argparse.Namespace) -> int:
             "SELECT COUNT(*) AS n FROM games WHERE football_date = ? AND completed = 1",
             (args.date,),
         ).fetchone()["n"]
+
+        if scored_games == 0 and is_off_day(conn, args.date):
+            if getattr(args, "json", False):
+                print(json.dumps({"slate_date": args.date, "off_day": True, "games_completed": 0}))
+            else:
+                print(f"No games were scheduled for {args.date} (off day). Nothing to settle.")
+            return 0
 
         if scored_games == 0:
             year = args.date[:4]
