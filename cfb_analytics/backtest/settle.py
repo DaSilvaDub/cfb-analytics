@@ -522,6 +522,28 @@ def settle_slate(
     )
 
 
+def is_off_day(conn: sqlite3.Connection, slate_date: str, *, window_days: int = 7) -> bool:
+    """True when ``slate_date`` has no games but the schedule is known around it.
+
+    A date with zero games inside a window that does hold games is a real off day
+    (a December Wednesday, a bye week), so there is nothing to settle. A date whose
+    whole window is empty looks like a missing ingest and stays a failure, so the
+    caller can still point at ``backfill-cfbd``.
+    """
+    on_day = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date = ?", (slate_date,)
+    ).fetchone()["n"]
+    if on_day:
+        return False
+    day = datetime.strptime(slate_date, "%Y-%m-%d")
+    lo = (day - timedelta(days=window_days)).strftime("%Y-%m-%d")
+    hi = (day + timedelta(days=window_days)).strftime("%Y-%m-%d")
+    nearby = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date BETWEEN ? AND ?", (lo, hi)
+    ).fetchone()["n"]
+    return bool(nearby)
+
+
 def completed_slate_dates(
     conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
 ) -> list[str]:
