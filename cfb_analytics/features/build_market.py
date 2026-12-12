@@ -64,7 +64,8 @@ def _games_for_slate(conn: sqlite3.Connection, slate_date: str) -> list[dict[str
 
 def _odds_for_game(conn: sqlite3.Connection, game_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
-        """SELECT game_id, market, side, line, book, price_american, captured_utc, source
+        """SELECT game_id, market, side, line, book, price_american, captured_utc, source,
+                  is_primary
            FROM odds_snapshots WHERE game_id = ? ORDER BY captured_utc""",
         (game_id,),
     ).fetchall()
@@ -102,13 +103,19 @@ def build_market_for_slate(
         stale = sum(1 for r in admissible if r["market"] in markets) - len(current_rows)
         summary.stale_rows_skipped += stale
 
-        grouped: dict[tuple[str, str, float | None], list[Mapping[str, Any]]] = defaultdict(list)
+        grouped: dict[
+            tuple[str, str, float | None, float | None], list[Mapping[str, Any]]
+        ] = defaultdict(list)
         for row in current_rows:
-            grouped[market.group_key(row)].append(row)
+            # Keep absolute magnitude, but split HOME -x/AWAY +x from HOME +x/AWAY -x.
+            grouped[(*market.group_key(row), market.spread_home_line(row))].append(row)
 
-        for (game_id, market_code, line), group in grouped.items():
+        rebuilt = {(str(r["market"]), str(r["captured_utc"])) for r in current_rows}
+        planned: list[tuple[market.MarketConsensus, float | None]] = []
+        for (game_id, market_code, line, _orientation), group in grouped.items():
             summary.groups += 1
             as_of = _priced_as_of(group)
+            rebuilt.add((market_code, as_of))
 
             consensus = market.build_consensus(
                 game_id,
@@ -128,7 +135,25 @@ def build_market_for_slate(
             for flag in consensus.flags:
                 summary.flag_counts[flag] = summary.flag_counts.get(flag, 0) + 1
 
-            summary.consensus_rows += _write_consensus(conn, consensus, line)
+            planned.append((consensus, line))
+
+        # Recompute these exact captures, including groups that now fail validation.
+        # Otherwise old malformed identities survive INSERT OR REPLACE indefinitely.
+        conn.execute("SAVEPOINT market_capture_rebuild")
+        try:
+            for market_code, stamp in rebuilt:
+                conn.execute(
+                    "DELETE FROM market_consensus WHERE game_id = ? AND market = ? "
+                    "AND as_of_utc = ?",
+                    (game["game_id"], market_code, stamp),
+                )
+            for consensus, line in planned:
+                summary.consensus_rows += _write_consensus(conn, consensus, line)
+        except Exception:
+            conn.execute("ROLLBACK TO market_capture_rebuild")
+            conn.execute("RELEASE market_capture_rebuild")
+            raise
+        conn.execute("RELEASE market_capture_rebuild")
 
         # Movement is computed ACROSS line groups, not within one.
         # Grouping by line holds the line constant by construction, so a

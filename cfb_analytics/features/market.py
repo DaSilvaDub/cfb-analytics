@@ -45,6 +45,7 @@ FLAG_PARTIAL_BOOKS = "partial_book_coverage"
 # catches that per-book case even when the median book is fine.
 FLAG_SHIN_FALLBACK = "shin_fallback_to_multiplicative"
 FLAG_PLACEHOLDER_DROPPED = "placeholder_price_dropped"
+FLAG_SOURCE_PRIMARY = "source_primary"
 
 # Books post prices like -100000 to mean "no action", not "99.9% likely".
 # Seen live from MIDNITE and DRAFTKINGS on 2026-09-05. Treating them as real
@@ -161,6 +162,12 @@ def build_consensus(
     quoted_rows = [r for r in rows if r.get("price_american") is not None and r.get("side")]
     if not quoted_rows:
         return None
+    if market == "SPREAD":
+        home_lines = {spread_home_line(row) for row in quoted_rows}
+        if None in home_lines or len(home_lines) != 1:
+            # Opposite orientations at the same magnitude are different tickets.
+            # Never devig HOME -2.5 against AWAY -2.5 or mix both ladder directions.
+            return None
 
     flags: list[str] = []
     priced = []
@@ -236,6 +243,13 @@ def build_consensus(
         )
     if len(two_sided) < len(per_book):
         flags.append(FLAG_PARTIAL_BOOKS)
+    primary_sides: dict[str, set[str]] = {}
+    for row in selected:
+        book = str(row["book"]).upper()
+        if book in two_sided and row.get("is_primary"):
+            primary_sides.setdefault(book, set()).add(str(row["side"]).upper())
+    if any(sides == set(side_names) for sides in primary_sides.values()):
+        flags.append(FLAG_SOURCE_PRIMARY)
 
     fair_by_method: dict[str, dict[str, list[float]]] = {m: {} for m in methods}
     holds: list[float] = []
@@ -339,6 +353,17 @@ def _first_line(rows: Sequence[Mapping[str, Any]]) -> float | None:
         if row.get("line") is not None:
             return float(row["line"])
     return None
+
+
+def spread_home_line(row: Mapping[str, Any]) -> float | None:
+    """Home-equivalent signed spread, distinguishing opposite ladder orientations."""
+    if row.get("market") != "SPREAD" or row.get("line") is None:
+        return None
+    value = float(row["line"])
+    side = str(row.get("side") or "").upper()
+    if not math.isfinite(value) or side not in {"HOME", "AWAY"}:
+        return None
+    return value if side == "HOME" else -value
 
 
 def group_key(row: Mapping[str, Any]) -> tuple[str, str, float | None]:

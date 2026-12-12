@@ -250,3 +250,44 @@ class TestThreeModelEnsemble:
             conn, seasons=(2019,), min_games=1, ensemble_grid_step=0.2)
         assert report.ensemble_weights is not None
         assert sum(report.ensemble_weights.values()) == pytest.approx(1.0)
+
+
+class TestPromotionGate:
+    def test_promotion_gate_passes_only_when_all_criteria_met(self):
+        from cfb_analytics.backtest.moneyline import (
+            MoneylineBacktestReport,
+            SliceMetrics,
+            evaluate_promotion_gate,
+        )
+
+        dummy_slice = SliceMetrics("x", 1600, 0.17, 0.50, [], [])
+        mkt_slice = SliceMetrics("mkt", 1600, 0.175, 0.515, [], [])
+        report = MoneylineBacktestReport(
+            sigma_0=19.5, n_games_calibrated=1600, seasons=dummy_slice, stress=None,
+            skipped_insufficient_history=0, skipped_unrated_team=0,
+            elo_seasons=None, elo_stress=None, skipped_elo_unrated=0,
+            internal_elo_seasons=None, internal_elo_stress=None, skipped_internal_elo_unrated=0,
+            logit_seasons=None, logit_stress=None, skipped_logit_unrated=0,
+            ensemble_weights={"ridge": 0.2, "internal_elo": 0.8},
+            ensemble_seasons=dummy_slice, ensemble_stress=None,
+            calibrated_ensemble_seasons=dummy_slice,
+            market_seasons=mkt_slice,
+            market_matched_ensemble=dummy_slice,
+            max_calibration_gap=0.021,
+            median_clv=0.012,
+        )
+        cfg = {
+            "min_settled_games": 1500, "min_seasons_backtested": 3,
+            "max_abs_calibration_gap": 0.03,
+            "require_oos_logloss_beat_market": True,
+            "require_median_clv_non_negative": True,
+        }
+        passed, checks = evaluate_promotion_gate(report, cfg, n_seasons=3)
+        assert passed is True
+        assert all("[PASS]" in c for c in checks)
+
+        # Fail if calibration gap > 0.03
+        bad_report = MoneylineBacktestReport(**{**report.__dict__, "max_calibration_gap": 0.045})
+        passed_bad, checks_bad = evaluate_promotion_gate(bad_report, cfg, n_seasons=3)
+        assert passed_bad is False
+        assert any("[FAIL] max_abs_calibration_gap" in c for c in checks_bad)

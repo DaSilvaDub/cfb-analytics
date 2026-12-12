@@ -56,7 +56,7 @@ def _join_list(val: Any) -> str:
     return str(val)
 
 
-def build_rows(slate_date: str, min_prob: float) -> list[dict[str, Any]]:
+def build_rows(slate_date: str, min_prob: float, *, include_lean: bool = False) -> list[dict[str, Any]]:
     from cfb_analytics import config, db, paths
     from cfb_analytics.features.over_confidence import (
         build_over_confidence_board,
@@ -76,6 +76,12 @@ def build_rows(slate_date: str, min_prob: float) -> list[dict[str, Any]]:
 
     rows: list[dict[str, Any]] = []
     for row in picks:
+        if not include_lean and (
+            row.tier == "LEAN"
+            or "lean_tier_disqualified_r43" in row.flags
+            or "steep_juice_veto_r36" in row.flags
+        ):
+            continue
         rows.append(
             {
                 "sport": "NCAAFB",
@@ -112,10 +118,12 @@ def export_ncaafb_only(
     slate_date: str | None = None,
     min_prob: float = 0.50,
     out_paths: list[Path] | None = None,
+    *,
+    include_lean: bool = False,
 ) -> tuple[list[Path], int]:
     day = slate_date or date.today().isoformat()
     try:
-        rows = build_rows(day, min_prob=min_prob)
+        rows = build_rows(day, min_prob=min_prob, include_lean=include_lean)
     except Exception as exc:  # noqa: BLE001 -- surface as empty CSV + warning
         print(f"WARNING: over-board failed for {day}: {exc}", file=sys.stderr)
         rows = []
@@ -148,9 +156,19 @@ def main() -> int:
         default=None,
         help="Extra/override output CSV path (repeatable). Default writes CFB+Outlier paths.",
     )
+    parser.add_argument(
+        "--include-lean",
+        action="store_true",
+        help="Include LEAN tier rows (disqualified by default under Rule R-43).",
+    )
     args = parser.parse_args()
     outs = [Path(p) for p in args.out] if args.out else None
-    export_ncaafb_only(slate_date=args.date, min_prob=args.min_prob, out_paths=outs)
+    export_ncaafb_only(
+        slate_date=args.date,
+        min_prob=args.min_prob,
+        out_paths=outs,
+        include_lean=bool(getattr(args, "include_lean", False)),
+    )
     return 0
 
 

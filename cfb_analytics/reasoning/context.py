@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from cfb_analytics.features.current_market import current_primary_market_for_game
 from cfb_analytics.features.over_confidence import format_kickoff_et
 from cfb_analytics.features.qb import presumptive_starter_as_of
 from cfb_analytics.features.rest import RestLookup
@@ -34,13 +35,14 @@ from cfb_analytics.reasoning.weather import (
 )
 
 
-def _load_weather(conn: sqlite3.Connection, game_id: str, venue_id: str | None) -> WeatherProfile:
+def _load_weather(conn: sqlite3.Connection, game_id: str, venue_id: str | None, *, cutoff: str | None = None) -> WeatherProfile:
     """Load latest pre-kickoff weather or fallback to venue indoor/neutral default."""
     try:
         w_row = conn.execute(
             """SELECT temp_c, wind_kph, wind_gust_kph, precip_mm, precip_prob, humidity, is_indoor
-               FROM weather WHERE game_id = ? ORDER BY as_of_utc DESC LIMIT 1""",
-            (game_id,),
+               FROM weather WHERE game_id = ? AND (? IS NULL OR julianday(as_of_utc) <= julianday(?))
+               ORDER BY as_of_utc DESC LIMIT 1""",
+            (game_id, cutoff, cutoff),
         ).fetchone()
     except sqlite3.OperationalError:
         w_row = None
@@ -171,11 +173,13 @@ def _load_qb_status(
     season: int,
     kickoff_utc: str,
     game_id: str,
+    *,
+    cutoff: str | None = None,
 ) -> tuple[bool, str | None, float]:
     """Determine QB confirmed status, starter name, and attempt share."""
     qb_name = None
-    qb_share = 1.0
-    qb_confirmed = True
+    qb_share = 0.0 if cutoff else 1.0
+    qb_confirmed = cutoff is None
 
     try:
         starter = presumptive_starter_as_of(conn, team_id, season, kickoff_utc)
@@ -191,8 +195,9 @@ def _load_qb_status(
         rows = conn.execute(
             """SELECT designation FROM availability
                WHERE game_id = ? AND team_id = ? AND (position = 'QB' OR position_group = 'QB')
+                 AND (? IS NULL OR julianday(as_of_utc) <= julianday(?))
                ORDER BY as_of_utc DESC""",
-            (game_id, team_id),
+            (game_id, team_id, cutoff, cutoff),
         ).fetchall()
         for r in rows:
             desig = (r["designation"] or "").strip().lower()
@@ -209,14 +214,17 @@ def _load_trench_attrition(
     conn: sqlite3.Connection,
     game_id: str,
     team_id: str,
+    *,
+    cutoff: str | None = None,
 ) -> float:
     """Calculate composite trench attrition from availability injuries."""
     try:
         rows = conn.execute(
             """SELECT player_id, position, position_group, designation, injury_type
                FROM availability WHERE game_id = ? AND team_id = ?
+                 AND (? IS NULL OR julianday(as_of_utc) <= julianday(?))
                ORDER BY as_of_utc DESC""",
-            (game_id, team_id),
+            (game_id, team_id, cutoff, cutoff),
         ).fetchall()
         if not rows:
             return 0.0
@@ -323,18 +331,13 @@ def _load_market_lines(
     conn: sqlite3.Connection,
     game_id: str,
 ) -> tuple[float | None, float | None, int | None, int | None]:
-    """Query consensus spread, total, and moneyline prices."""
+    """Use the same current primary lines as the board and slate report."""
     spread_home = None
     total = None
     ml_home = None
     ml_away = None
     try:
-        rows = conn.execute(
-            """SELECT market, side, line, consensus_price FROM market_consensus
-               WHERE game_id = ?
-               ORDER BY as_of_utc DESC""",
-            (game_id,),
-        ).fetchall()
+        rows = current_primary_market_for_game(conn, game_id)
         for r in rows:
             m = r["market"]
             s = r["side"]
@@ -355,6 +358,9 @@ def load_situational_context_for_game(
     conn: sqlite3.Connection,
     game_id: str,
     date: str,
+    *,
+    cutoff: str | None = None,
+    market_lines: tuple[float | None, float | None, int | None, int | None] | None = None,
 ) -> SituationalContext:
     """Build an authentic SituationalContext for a specific game."""
     try:
@@ -406,19 +412,19 @@ def load_situational_context_for_game(
     home_team = g["home_alias"] or g["home_school"] or "HOME"
     away_team = g["away_alias"] or g["away_school"] or "AWAY"
 
-    weather = _load_weather(conn, game_id, g["venue_id"])
-    tape_home = _load_tape_profile(conn, home_id, home_team, kickoff_utc)
-    tape_away = _load_tape_profile(conn, away_id, away_team, kickoff_utc)
+    weather = _load_weather(conn, game_id, g["venue_id"], cutoff=cutoff)
+    tape_home = _load_tape_profile(conn, home_id, home_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc)
+    tape_away = _load_tape_profile(conn, away_id, away_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc)
 
     qb_home_conf, qb_home_name, qb_home_share = _load_qb_status(
-        conn, home_id, season, kickoff_utc, game_id
+        conn, home_id, season, min(kickoff_utc, cutoff) if cutoff else kickoff_utc, game_id, cutoff=cutoff
     )
     qb_away_conf, qb_away_name, qb_away_share = _load_qb_status(
-        conn, away_id, season, kickoff_utc, game_id
+        conn, away_id, season, min(kickoff_utc, cutoff) if cutoff else kickoff_utc, game_id, cutoff=cutoff
     )
 
-    trench_home = _load_trench_attrition(conn, game_id, home_id)
-    trench_away = _load_trench_attrition(conn, game_id, away_id)
+    trench_home = _load_trench_attrition(conn, game_id, home_id, cutoff=cutoff)
+    trench_away = _load_trench_attrition(conn, game_id, away_id, cutoff=cutoff)
 
     talent_home = _load_talent_composite(conn, home_id, season, g["home_conf"], g["home_class"])
     talent_away = _load_talent_composite(conn, away_id, season, g["away_conf"], g["away_class"])
@@ -432,7 +438,7 @@ def load_situational_context_for_game(
         rest_away = 7.0
 
     travel_tax = _load_travel_tax(conn, g["venue_id"], away_id, kickoff_et)
-    mkt_spread, mkt_total, ml_home, ml_away = _load_market_lines(conn, game_id)
+    mkt_spread, mkt_total, ml_home, ml_away = market_lines if market_lines is not None else _load_market_lines(conn, game_id)
 
     return SituationalContext(
         game_id=game_id,

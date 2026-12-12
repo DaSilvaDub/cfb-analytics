@@ -71,7 +71,11 @@ from cfb_analytics.features.elo_internal import (
     previous_season_final_elo,
 )
 from cfb_analytics.features.elo_ratings import elo_rating_as_of
-from cfb_analytics.features.ensemble import fit_logistic_as_of, game_features
+from cfb_analytics.features.ensemble import (
+    build_logistic_training_cache,
+    fit_logistic_as_of,
+    game_features,
+)
 from cfb_analytics.features.preseason import returning_ppa_zscores, talent_zscores
 from cfb_analytics.features.rest import RestLookup
 from cfb_analytics.features.team_ratings import (
@@ -154,6 +158,7 @@ def run_walk_forward(
 ) -> WalkForwardRun:
     run = WalkForwardRun()
     rest_lookup = RestLookup(conn)
+    logistic_cache = build_logistic_training_cache(conn, rest_lookup=rest_lookup)
     for season in seasons:
         previous_season_ratings = (
             previous_season_final_ratings(conn, season, ridge_lambda=ridge_lambda,
@@ -210,7 +215,7 @@ def run_walk_forward(
             )
             logistic_fit_for_week = fit_logistic_as_of(
                 conn, as_of_utc, l2_lambda=logit_l2_lambda, min_n=logit_min_n,
-                rest_lookup=rest_lookup,
+                rest_lookup=rest_lookup, training_cache=logistic_cache,
             )
 
             for row in week_games:

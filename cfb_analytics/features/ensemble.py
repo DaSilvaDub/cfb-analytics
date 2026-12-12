@@ -99,6 +99,71 @@ def game_features(
     return [talent_diff, returning_diff, hfa_indicator, rest_diff, *advanced_diffs]
 
 
+from dataclasses import dataclass
+from datetime import datetime
+
+
+@dataclass(frozen=True)
+class _CachedLogisticGame:
+    kickoff_dt: datetime
+    features: list[float]
+    outcome: bool
+
+
+def build_logistic_training_cache(
+    conn: sqlite3.Connection,
+    *,
+    rest_lookup: RestLookup | None = None,
+) -> list[_CachedLogisticGame]:
+    """Precompute per-game feature vectors once for repeated walk-forward cutoffs."""
+    rows = conn.execute(
+        """SELECT season, home_team_id, away_team_id, home_points, away_points,
+                  neutral_site, kickoff_utc
+           FROM games
+           WHERE source = ? AND completed = 1
+             AND home_points IS NOT NULL AND away_points IS NOT NULL
+             AND kickoff_utc IS NOT NULL""",
+        (SOURCE,),
+    ).fetchall()
+    by_season: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_season[int(row["season"])].append(dict(row))
+
+    rest = rest_lookup if rest_lookup is not None else RestLookup(conn)
+    cached: list[_CachedLogisticGame] = []
+    for season, season_games in by_season.items():
+        talent_z = talent_zscores(conn, season)
+        returning_z = returning_ppa_zscores(conn, season)
+        advanced_cache = load_advanced_stats(conn, season)
+        for game in season_games:
+            home_points = float(game["home_points"])
+            away_points = float(game["away_points"])
+            if home_points == away_points:
+                continue
+            kickoff_utc = str(game["kickoff_utc"])
+            try:
+                kickoff_dt = datetime.fromisoformat(kickoff_utc)
+            except ValueError:
+                continue
+            home_id, away_id = game["home_team_id"], game["away_team_id"]
+            feats = game_features(
+                home_id, away_id,
+                neutral_site=bool(game["neutral_site"]),
+                talent_z=talent_z, returning_z=returning_z,
+                home_advanced=team_advanced_nets(
+                    advanced_cache, home_id, kickoff_utc, season=season
+                ),
+                away_advanced=team_advanced_nets(
+                    advanced_cache, away_id, kickoff_utc, season=season
+                ),
+                rest_diff=(
+                    rest.rest_days(home_id, kickoff_utc) - rest.rest_days(away_id, kickoff_utc)
+                ),
+            )
+            cached.append(_CachedLogisticGame(kickoff_dt=kickoff_dt, features=feats, outcome=home_points > away_points))
+    return cached
+
+
 def fit_logistic_as_of(
     conn: sqlite3.Connection,
     as_of_utc: str,
@@ -107,6 +172,7 @@ def fit_logistic_as_of(
     min_n: int = 30,
     reader_game_id: str = "logistic-fit-lookup",
     rest_lookup: RestLookup | None = None,
+    training_cache: list[_CachedLogisticGame] | None = None,
 ) -> LogisticFit:
     """Fit P_logit on every completed CFBD game, any season, strictly
     before ``as_of_utc``.
@@ -115,14 +181,15 @@ def fit_logistic_as_of(
     every completed game); a caller refitting every week of a backtest
     (``backtest/harness.py``) should build ONE and pass it through instead,
     since the schedule it indexes never changes within a run.
-
-    The advanced-stats cache is still built once PER SEASON here regardless
-    -- ``team_season_advanced`` rows are looked up per-game with an as-of
-    cutoff (weekly availability class, unlike the season-static z-scores),
-    so caching per season keeps this at one query per season rather than one
-    per game even as the training set grows to 10,000+ pooled games.
     """
     reader = AsOfReader(game_id=reader_game_id, kickoff_utc=as_of_utc, season=None)
+    if training_cache is not None:
+        cutoff = reader.kickoff
+        design_rows = [e.features for e in training_cache if e.kickoff_dt < cutoff]
+        outcomes = [e.outcome for e in training_cache if e.kickoff_dt < cutoff]
+        return fit_logistic(
+            design_rows, outcomes, feature_names=FEATURE_NAMES, l2_lambda=l2_lambda, min_n=min_n
+        )
     rows = conn.execute(
         """SELECT season, home_team_id, away_team_id, home_points, away_points,
                   neutral_site, kickoff_utc

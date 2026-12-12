@@ -76,11 +76,15 @@ def render_reasoning_card(
             rec_play = f"{rec_play} -> [REDIRECT: {verdict.target_market_override}]"
     else:
         conf_str = f"{conf:.1f}/10"
-        if is_vetoed:
-            tier = "VETOED"
+    if is_vetoed:
+        rec_play_display = f"VETOED / AVOID: {rec_play}"
+    elif tier in ("PASS", "AVOID"):
+        rec_play_display = f"PASS ({rec_play})"
+    else:
+        rec_play_display = rec_play
 
     lines.append(
-        f"MARKET: {market} | RECOMMENDED PLAY: {rec_play} (Confidence: {conf_str} - {tier})"
+        f"MARKET: {market} | RECOMMENDED PLAY: {rec_play_display} (Confidence: {conf_str} - {tier})"
     )
     lines.append("")
 
@@ -119,6 +123,10 @@ def render_reasoning_card(
     if contra:
         for item in contra:
             lines.append(f"   - {item}")
+    elif is_vetoed or tier in ("PASS", "AVOID") or conf < 6.0:
+        lines.append(
+            f"   - No affirmative betting edge identified (Tier: {tier}, Confidence: {conf_str}). Pass / do not wager."
+        )
     else:
         lines.append("   - None identified. Affirmative edge confirmed across all dimensions.")
 
@@ -425,7 +433,11 @@ def render_mispriced_terminal(
         action_str = (
             verdict.action.value
             if verdict and hasattr(verdict.action, "value")
-            else (str(verdict.action) if verdict else "APPROVE")
+            else (
+                str(verdict.action)
+                if verdict
+                else ("UNREVIEWED" if opp.is_actionable else "PASS")
+            )
         )
         if verdict and verdict.action == GovernanceAction.VETO:
             vetoed_candidates.append((idx, opp, verdict))

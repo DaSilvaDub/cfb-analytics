@@ -54,19 +54,27 @@ def solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
 
         pivot_data = augmented[col]
         pivot = pivot_data[col]
-        # Columns before `col` are already zero here (see module docstring),
-        # so normalizing/eliminating only needs col..n (n is the RHS column).
-        for k in range(col, n + 1):
-            pivot_data[k] /= pivot
+        inv_pivot = 1.0 / pivot
+        # Columns before `col` are already zero; normalize col..n and eliminate
+        # only rows below `col` (Gaussian elimination + back-substitution).
+        pivot_data[col] = 1.0
+        for k in range(col + 1, n + 1):
+            pivot_data[k] *= inv_pivot
 
-        for row in range(n):
-            if row == col:
-                continue
+        for row in range(col + 1, n):
             target = augmented[row]
             factor = target[col]
             if factor == 0.0:
                 continue
-            for k in range(col, n + 1):
+            target[col] = 0.0
+            for k in range(col + 1, n + 1):
                 target[k] -= factor * pivot_data[k]
 
-    return [augmented[row][n] for row in range(n)]
+    x = [0.0] * n
+    for row in range(n - 1, -1, -1):
+        r = augmented[row]
+        s = r[n]
+        for k in range(row + 1, n):
+            s -= r[k] * x[k]
+        x[row] = s
+    return x

@@ -21,3 +21,5 @@ build/
 dist/
 .venv/
 venv/
+.pytest_tmp/
+.pytest*/

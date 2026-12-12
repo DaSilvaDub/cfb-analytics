@@ -77,8 +77,11 @@ class GovernanceGate:
         is_neg_downgraded = False
 
         # 1. Baseline Sanity Check on MispricedOpportunity
-        qual_status = getattr(candidate, "qual_status", "QUALIFIED")
-        if qual_status in ("INSUFFICIENT_DATA", "STALE"):
+        # Quantitative qualification is a hard prerequisite for governance.
+        # PASS and REVIEW are not eligible for APPROVE even when their raw
+        # model edge and EV are positive. Missing status also fails closed.
+        qual_status = getattr(candidate, "qual_status", None)
+        if qual_status != "QUALIFIED":
             return GovernanceVerdict(
                 candidate_id=cw.candidate_id,
                 action=GovernanceAction.PASS,
@@ -88,7 +91,7 @@ class GovernanceGate:
                 adjusted_confidence=min(original_confidence, 4.0),
                 parlay_eligible=False,
                 target_market_override=None,
-                notes=f"Qualification rejected: {qual_status}",
+                notes=f"Qualification rejected: {qual_status or 'MISSING'}",
                 disclaimer=SHADOW_MODE_DISCLAIMER,
             )
 

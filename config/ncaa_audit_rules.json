@@ -1,0 +1,22 @@
+{
+  "sport": "NCAA",
+  "audit_date": "2026-12-02",
+  "updated_at_utc": "2026-12-03T11:57:58.760222+00:00",
+  "source_audit_file": "C:\\Users\\dasil\\Dev\\GitHub\\cfb-analytics\\data\\reports\\2026-12-02\\2026-12-02-nightly-audit.md",
+  "hardwired_parameters": {
+    "dead_offense_trench_under_priority": true,
+    "favorite_rush_200_floor_protection": true,
+    "halftime_total_raise_ban": true,
+    "half_point_hook_max_confidence": 6.5,
+    "game_passing_over_team_passing": true
+  },
+  "section_12_betting_rules": [],
+  "section_13_master_playbook": {
+    "KEEP": [],
+    "CHANGE": [],
+    "REMOVE": []
+  },
+  "section_14_priority_improvements": [],
+  "skill_md_synced": true,
+  "config_path": "C:\\Users\\dasil\\Dev\\GitHub\\outlier\\config\\ncaa_audit_rules.json"
+}

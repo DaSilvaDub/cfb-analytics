@@ -133,6 +133,11 @@ class TeamRating:
     games: int
 
 
+def matchup_margin(home: TeamRating, away: TeamRating, home_field_advantage: float) -> float:
+    """Home-minus-away margin with defensive ratings applied to opposing offenses."""
+    return (home.offense - away.defense) - (away.offense - home.defense) + home_field_advantage
+
+
 @dataclass(frozen=True)
 class RidgeRatings:
     status: str  # "active" | "insufficient_history" | "fit_failed"
@@ -157,7 +162,7 @@ class RidgeRatings:
         if home is None or away is None:
             return None
         hfa = 0.0 if neutral_site else (self.home_field_advantage or 0.0)
-        return (home.offense - away.defense) - (away.offense - home.defense) + hfa
+        return matchup_margin(home, away, hfa)
 
 
 def fit_ratings(

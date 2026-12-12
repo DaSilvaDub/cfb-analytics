@@ -586,6 +586,9 @@ class ThinDogTrapRule(BaseGrokRule):
         )
         if opp_qb_share < 0.70:
             opp_qb_injured = True
+        verified_injury = context.qb_away_injury_verified if is_dog_home else context.qb_home_injury_verified
+        if verified_injury is not None:
+            opp_qb_injured = verified_injury
 
         # Tape differential
         tape_dog = context.tape_home if is_dog_home else context.tape_away

@@ -20,7 +20,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Callable, Literal
 
 from cfb_analytics import config, paths
 from cfb_analytics.errors import CfbAnalyticsError
@@ -296,7 +296,8 @@ def _run_outlier(
     report: DailyReport,
     slates: list[str],
     *,
-    with_props: bool = False,
+    with_props: bool = True,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     """Outlier is best-effort in a scheduled context.
 
@@ -315,15 +316,35 @@ def _run_outlier(
         client = OutlierClient()
         total = 0
         prop_total = 0
+        prop_events = 0
+        prop_market_records = 0
+        kickoff_corrections = 0
+        prop_failures: list[str] = []
         for slate in slates:
+            if progress is not None:
+                progress(f"fetching Outlier odds, injuries, and team props for {slate}")
             summary = ingest_slate(conn, client, slate, with_props=with_props)
             total += summary.odds_rows
             prop_total += summary.team_prop_rows
+            prop_events += summary.team_prop_events
+            prop_market_records += summary.team_prop_market_records
+            kickoff_corrections += summary.kickoff_times_corrected
+            prop_failures.extend(summary.team_prop_failures)
+        prop_detail = (
+            f"{prop_total} team-prop quotes from {prop_events} event feeds "
+            f"({prop_market_records} raw market records)"
+            if with_props else "team-prop ingestion explicitly disabled"
+        )
+        if with_props and prop_total == 0 and not prop_failures:
+            prop_detail += "; feed returned no supported full-game team-prop quotes"
+        if prop_failures:
+            prop_detail += f"; {len(prop_failures)} prop-fetch failure(s)"
         report.outcomes.append(
             SourceOutcome(
                 "outlier",
-                "ok",
-                f"{total} odds rows and {prop_total} team-prop rows across {len(slates)} slate(s)",
+                "failed" if prop_failures and prop_events == 0 else "ok",
+                f"{total} odds rows; {prop_detail}; corrected {kickoff_corrections} TBD kickoff(s) "
+                f"across {len(slates)} slate(s)",
                 rows=total + prop_total,
             )
         )
@@ -615,66 +636,87 @@ def run_daily(
     with_player_passing: bool = True,
     with_internal_ratings: bool = True,
     with_internal_elo: bool = True,
-    with_props: bool = False,
+    with_props: bool = True,
     with_scoring: bool = False,
     bootstrap: bool = True,
     now: datetime | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> DailyReport:
     report = DailyReport(started_utc=utc_now_iso())
     moment = now or datetime.now(FOOTBALL_TZ)
     year = season or moment.year
 
+    def report_progress(message: str) -> None:
+        if progress is not None:
+            progress(message)
+
     if bootstrap:
         # Must precede the lines ingest: lines attach to stored games, so
         # an empty store would silently price nothing.
+        report_progress("checking season bootstrap")
         _bootstrap_if_empty(conn, report, year)
 
+    report_progress("ingesting CFBD lines")
     _run_cfbd_lines(conn, report, year)
+    report_progress("refreshing polls and Elo")
     _run_cfbd_rankings(conn, report, year, now=moment)
     _run_cfbd_elo(conn, report, year)
+    report_progress("refreshing completed scores")
     _run_refresh_scores(conn, report, year)
 
     slates = slates_in_window(conn, now=moment)
     if with_outlier and slates:
-        _run_outlier(conn, report, slates, with_props=with_props)
+        report_progress(f"ingesting Outlier markets for {len(slates)} slate(s)")
+        _run_outlier(
+            conn, report, slates, with_props=with_props, progress=report_progress
+        )
     elif with_outlier:
         report.outcomes.append(
             SourceOutcome("outlier", "skipped", "no stored slates inside the operating window")
         )
 
     if with_player_passing:
+        report_progress("refreshing player passing stats")
         _run_player_passing(conn, report, year)
 
+    report_progress("refreshing completed team boxes")
     _run_team_boxes(conn, report, year)
 
     if with_internal_ratings:
+        report_progress("fitting internal team ratings")
         _run_internal_ratings(conn, report, year)
 
     if with_internal_elo:
+        report_progress("fitting internal Elo ratings")
         _run_internal_elo(conn, report, year)
 
     report.slates = slates_in_window(conn, now=moment)
     if report.slates and with_weather:
+        report_progress(f"refreshing weather for {len(report.slates)} slate(s)")
         _run_weather(conn, report, report.slates)
 
     if report.slates:
         from cfb_analytics.features.build_market import build_market_for_slate
 
         for slate in report.slates:
+            report_progress(f"building consensus markets for {slate}")
             summary = build_market_for_slate(conn, slate)
             report.market_rows += summary.consensus_rows
             report.movement_rows += summary.movement_rows
             report.games += summary.games
 
+        report_progress("writing slate reports")
         _run_slate_reports(conn, report, report.slates)
 
         if with_scoring:
             # Live ingestion timestamps arrive after the run starts. Include
             # those captures while retaining explicit historical cutoffs.
             scoring_moment = now if now is not None else datetime.now(FOOTBALL_TZ)
+            report_progress("scoring team prop candidates")
             _run_candidate_scoring(
                 conn, report, report.slates, year, scoring_moment, with_weather=with_weather
             )
+            report_progress("projecting research game totals")
             _run_research_game_totals(
                 conn, report, report.slates, year, scoring_moment, with_weather=with_weather
             )

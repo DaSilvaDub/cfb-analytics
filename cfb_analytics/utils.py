@@ -49,6 +49,14 @@ def to_utc_iso(value: Any) -> str | None:
     return parsed.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def kickoff_is_placeholder(value: Any) -> bool:
+    """Whether a scheduled kickoff is the midnight ET placeholder (time TBD)."""
+    iso = to_utc_iso(value)
+    if iso is None:
+        return False
+    return datetime.fromisoformat(iso).astimezone(FOOTBALL_TZ).time().replace(tzinfo=None) == datetime.min.time()
+
+
 def football_date(kickoff_utc: str) -> str:
     """The slate a kickoff belongs to: its **US Eastern** calendar date.
 

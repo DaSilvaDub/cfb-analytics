@@ -112,3 +112,13 @@ RECOMMENDED PLAY: [Side / Line] (Confidence: [X.X/10] - [TIER])
 6. Mathematical Edge vs Market Consensus
 7. What NOT to Bet (Contra-Indications)
 ```
+
+## Master V2 execution
+
+The master runner uses the same Grok A–F rules as the board and scanner. The simulation JSON records the rule, action, counter-thesis, market override, and execution disposition for each evaluated main-line market. A market redirect remains a research direction until the derivative has its own model and verified offer.
+
+The four-day Eastern window keeps the primary slate distinct from forward games in the A–H digest. The runner uses canonical cross-team Ridge math and a 0.95 outdoor scoring multiplier at or below 0 °C. The stronger existing wind and precipitation penalty takes precedence when both conditions apply. R-62 bounds the CFBD ratings by time and completed week. R-67 caps stored quote, weather and availability lookups at the earlier of kickoff and the analysis time. The optional `--as-of` flag applies a historical input cutoff for archival replay.
+
+Master V2 evaluates R-29, R-33, R-41, R-49, R-51, R-55, R-61, R-63, R-64 and R-69 in the main-line rejection assessment. R-39 is a research signal when historical play and drive coverage supports the pass share and possession thresholds. R-40 and R-50 appear as matchup research priorities. Numbered rules governing yardage probabilities and frozen board ordering continue to run through the OVER board, and R-68 runs through the nightly audit.
+
+Master V2 consumes archived quotes and runs in shadow mode. It records zero executable stake and no simulated wagers in the audit ledger. The publication hold keeps reports and their audit records in the CFB workspace.

@@ -40,6 +40,34 @@ class TestBookAttribution:
 
 
 class TestParseOddsRows:
+    @pytest.mark.parametrize("group", ["GAME", "GAMELINES"])
+    @pytest.mark.parametrize("proposition,code,side,line", [
+        ("MONEYLINE", "ML", "HOME", 0.0),
+        ("SPREAD", "SPREAD", "HOME", -2.5),
+        ("TOTAL", "TOTAL", "OVER", 44.5),
+    ])
+    def test_full_game_labels_preserve_all_game_line_families(
+        self, group, proposition, code, side, line
+    ):
+        market = {"proposition": proposition, "marketGroupId": group,
+                  "outcomes": [{"position": side, "line": line,
+                                "odds": [{"book": "HARDROCK", "american": "-110"}]}]}
+        rows = parse_odds_rows("evt-1", [market], CAPTURED)
+        assert len(rows) == 1
+        assert (rows[0].market, rows[0].side, rows[0].line) == (code, side, line)
+
+    @pytest.mark.parametrize("metadata", [
+        {"marketGroupId": "HALVES"},
+        {"marketGroupId": "QUARTERS"},
+        {"marketGroupId": "GAMELINES", "periodLabel": "1H"},
+        {"marketGroupId": "GAMELINES", "periods": [1, 2]},
+    ])
+    def test_partial_games_remain_excluded(self, metadata):
+        market = {"proposition": "TOTAL", **metadata,
+                  "outcomes": [{"position": "OVER", "line": 20.5,
+                                "odds": [{"book": "HARDROCK", "american": "-110"}]}]}
+        assert parse_odds_rows("evt-1", [market], CAPTURED) == []
+
     def test_maps_proposition_to_market_code(self, moneyline_market):
         rows = parse_odds_rows("evt-1", [moneyline_market], CAPTURED)
         assert {r.market for r in rows} == {"ML"}

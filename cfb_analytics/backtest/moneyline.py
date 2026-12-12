@@ -54,8 +54,10 @@ constants already use elsewhere in this module and ``models/``.
 
 from __future__ import annotations
 
-import sqlite3
 from dataclasses import dataclass
+from statistics import median
+import sqlite3
+from typing import Any
 
 from cfb_analytics.backtest.calibration import calibrate_sigma, margin_to_prob
 from cfb_analytics.backtest.elo_baseline import elo_win_probability
@@ -74,6 +76,7 @@ from cfb_analytics.models.elo import DEFAULT_K as DEFAULT_ELO_K
 from cfb_analytics.models.elo import HFA_ELO_POINTS
 from cfb_analytics.models.ensemble import pool_probabilities
 from cfb_analytics.models.logistic import DEFAULT_L2_LAMBDA as DEFAULT_LOGIT_L2_LAMBDA
+from cfb_analytics.models.logistic import fit_logistic, logit
 from cfb_analytics.models.ridge import DEFAULT_MIN_GAMES, DEFAULT_RIDGE_LAMBDA
 from cfb_analytics.models.shrinkage import DEFAULT_COEFFICIENTS, ShrinkageCoefficients
 
@@ -117,6 +120,11 @@ class MoneylineBacktestReport:
     ensemble_weights: dict[str, float] | None
     ensemble_seasons: SliceMetrics | None
     ensemble_stress: SliceMetrics | None
+    calibrated_ensemble_seasons: SliceMetrics | None = None
+    market_seasons: SliceMetrics | None = None
+    market_matched_ensemble: SliceMetrics | None = None
+    max_calibration_gap: float | None = None
+    median_clv: float | None = None
 
     def as_text(self) -> str:
         lines = [
@@ -182,12 +190,34 @@ class MoneylineBacktestReport:
             lines.append("  (no games had any ensemble member's prediction available)")
         if self.ensemble_stress is not None:
             lines += ["", _slice_text(self.ensemble_stress)]
-        lines += [
-            "",
-            "  NOTE: market and SP+-only baselines are still not computable (no leakage-safe",
-            "  historical series in this store -- see moneyline.py module docstring). This is",
-            "  a calibration and model-comparison check, not a full promotion decision.",
-        ]
+        if self.calibrated_ensemble_seasons is not None:
+            lines += ["", "== calibrated ensemble (walk-forward Platt) =="]
+            lines.append(_slice_text(self.calibrated_ensemble_seasons))
+            if self.max_calibration_gap is not None:
+                lines.append(
+                    f"    max_abs_calibration_gap (n>=100): {self.max_calibration_gap:.4f}"
+                )
+        if self.market_seasons is not None and self.market_matched_ensemble is not None:
+            lines += ["", "== market baseline (ML consensus, matched games) =="]
+            lines.append(_slice_text(self.market_seasons))
+            lines.append(
+                f"    {_comparison_line('calibrated_ensemble', self.market_matched_ensemble, 'market', self.market_seasons)}"
+            )
+            if self.median_clv is not None:
+                lines.append(f"    median CLV (model - market): {self.median_clv:+.4f}")
+        if self.market_seasons is None:
+            lines += [
+                "",
+                "  NOTE: market and SP+-only baselines are still not computable (no leakage-safe",
+                "  historical series in this store -- see moneyline.py module docstring). This is",
+                "  a calibration and model-comparison check, not a full promotion decision.",
+            ]
+        else:
+            lines += [
+                "",
+                "  NOTE: SP+-only baseline is still not computable (CFBD /ratings/sp returns",
+                "  season-final values only -- see moneyline.py module docstring).",
+            ]
         return "\n".join(lines)
 
 
@@ -308,17 +338,143 @@ def _member_probs(prediction: GamePrediction, sigma_0: float) -> dict[str, float
     return probs
 
 
-def _ensemble_predictions(
+def _ensemble_predictions_with_games(
     predictions: list[GamePrediction], sigma_0: float, weights: dict[str, float]
-) -> list[Prediction]:
+) -> tuple[list[GamePrediction], list[Prediction]]:
+    matched_games: list[GamePrediction] = []
     result: list[Prediction] = []
     for prediction in predictions:
         member_probs = _member_probs(prediction, sigma_0)
         available = {name: w for name, w in weights.items() if name in member_probs}
         if not available or sum(available.values()) <= 0:
             continue
+        matched_games.append(prediction)
         result.append((pool_probabilities(member_probs, available), prediction.home_won))
+    return matched_games, result
+
+
+def _ensemble_predictions(
+    predictions: list[GamePrediction], sigma_0: float, weights: dict[str, float]
+) -> list[Prediction]:
+    _, result = _ensemble_predictions_with_games(predictions, sigma_0, weights)
     return result
+
+
+def _platt_calibrate_walk_forward(
+    predictions: list[GamePrediction],
+    raw_probs: list[Prediction],
+    *,
+    min_n: int = 100,
+) -> list[Prediction]:
+    """Walk-forward Platt scaling via 1D logistic regression on logit(p_raw).
+
+    Each (season, week) is calibrated strictly using predictions from earlier
+    (season, week) pairs; before ``min_n`` prior games exist, returns ``p_raw``.
+    """
+    if not predictions or len(predictions) != len(raw_probs):
+        return list(raw_probs)
+
+    # Group indices by (season, week) in chronological order.
+    indexed = sorted(
+        range(len(predictions)),
+        key=lambda i: (predictions[i].season, predictions[i].week),
+    )
+    calibrated: list[Prediction] = list(raw_probs)
+    prior_x: list[list[float]] = []
+    prior_y: list[bool] = []
+    i = 0
+    while i < len(indexed):
+        key = (predictions[indexed[i]].season, predictions[indexed[i]].week)
+        j = i
+        while j < len(indexed) and (predictions[indexed[j]].season, predictions[indexed[j]].week) == key:
+            j += 1
+        fit = (
+            fit_logistic(prior_x, prior_y, feature_names=("logit_ens",), l2_lambda=0.01, min_n=min_n)
+            if len(prior_x) >= min_n
+            else None
+        )
+        for idx in indexed[i:j]:
+            p_raw, won = raw_probs[idx]
+            p_clamped = min(max(p_raw, 1e-6), 1.0 - 1e-6)
+            x_val = [logit(p_clamped)]
+            if fit is not None and fit.status == "active":
+                p_cal = fit.probability(x_val)
+                if p_cal is not None:
+                    calibrated[idx] = (p_cal, won)
+            prior_x.append(x_val)
+            prior_y.append(won)
+        i = j
+    return calibrated
+
+
+def _max_calibration_gap(reliability: list[BucketResult], *, min_n: int = 100) -> float | None:
+    """Maximum |win_rate - bin_midpoint| across reliability buckets with n >= min_n."""
+    gaps: list[float] = []
+    for idx, bucket in enumerate(reliability):
+        if bucket.n < min_n or bucket.win_rate is None:
+            continue
+        midpoint = (idx + 0.5) * 0.10
+        gaps.append(abs(bucket.win_rate - midpoint))
+    return max(gaps) if gaps else None
+
+
+def _market_consensus_map(conn: sqlite3.Connection) -> dict[str, float]:
+    """Map game_id -> HOME ML prob_shin from market_consensus."""
+    rows = conn.execute(
+        """SELECT game_id, prob_shin FROM market_consensus
+           WHERE market = 'ML' AND side = 'HOME' AND prob_shin IS NOT NULL"""
+    ).fetchall()
+    return {str(row["game_id"]): float(row["prob_shin"]) for row in rows}
+
+
+def evaluate_promotion_gate(
+    report: MoneylineBacktestReport,
+    promo_cfg: dict[str, Any],
+    *,
+    n_seasons: int,
+) -> tuple[bool, list[str]]:
+    """Evaluate config/promotion.json's two-key promotion gate against a backtest report."""
+    checks: list[str] = []
+    passed = True
+
+    min_games = int(promo_cfg.get("min_settled_games", 1500))
+    ok_games = report.n_games_calibrated >= min_games
+    passed &= ok_games
+    checks.append(f"[{'PASS' if ok_games else 'FAIL'}] settled_games: {report.n_games_calibrated} >= {min_games}")
+
+    min_seasons = int(promo_cfg.get("min_seasons_backtested", 3))
+    ok_seasons = n_seasons >= min_seasons
+    passed &= ok_seasons
+    checks.append(f"[{'PASS' if ok_seasons else 'FAIL'}] seasons_backtested: {n_seasons} >= {min_seasons}")
+
+    max_gap_limit = float(promo_cfg.get("max_abs_calibration_gap", 0.03))
+    gap = report.max_calibration_gap
+    ok_gap = gap is not None and gap <= max_gap_limit
+    passed &= ok_gap
+    gap_txt = f"{gap:.4f}" if gap is not None else "N/A"
+    checks.append(f"[{'PASS' if ok_gap else 'FAIL'}] max_abs_calibration_gap (n>=100): {gap_txt} <= {max_gap_limit:.4f}")
+
+    if promo_cfg.get("require_oos_logloss_beat_market", True):
+        ens_m = report.market_matched_ensemble
+        mkt_m = report.market_seasons
+        ok_mkt = ens_m is not None and mkt_m is not None and ens_m.log_loss < mkt_m.log_loss
+        passed &= ok_mkt
+        if ens_m is not None and mkt_m is not None:
+            checks.append(
+                f"[{'PASS' if ok_mkt else 'FAIL'}] oos_logloss_beat_market: "
+                f"{ens_m.log_loss:.4f} < {mkt_m.log_loss:.4f}"
+            )
+        else:
+            checks.append("[FAIL] oos_logloss_beat_market: market consensus unavailable")
+
+    if promo_cfg.get("require_median_clv_non_negative", True):
+        clv = report.median_clv
+        ok_clv = clv is not None and clv >= 0.0
+        passed &= ok_clv
+        clv_txt = f"{clv:+.4f}" if clv is not None else "N/A"
+        checks.append(f"[{'PASS' if ok_clv else 'FAIL'}] median_clv >= 0: {clv_txt}")
+
+    return passed, checks
 
 
 def run_moneyline_backtest(
@@ -406,12 +562,48 @@ def run_moneyline_backtest(
     )
     ensemble_seasons_metrics = None
     ensemble_stress_metrics = None
+    calibrated_ensemble_seasons = None
+    market_seasons_metrics = None
+    market_matched_ensemble = None
+    max_cal_gap = None
+    median_clv_val = None
     if ensemble_weights is not None:
-        ensemble_fit_probs = _ensemble_predictions(fit_predictions, sigma_0, ensemble_weights)
+        matched_fit_preds, ensemble_fit_probs = _ensemble_predictions_with_games(
+            fit_predictions, sigma_0, ensemble_weights
+        )
         if ensemble_fit_probs:
             ensemble_seasons_metrics = _score_slice(
                 "ensemble, same seasons/games as ridge", ensemble_fit_probs
             )
+            calibrated_fit_probs = _platt_calibrate_walk_forward(
+                matched_fit_preds, ensemble_fit_probs
+            )
+            calibrated_ensemble_seasons = _score_slice(
+                "calibrated ensemble, walk-forward Platt", calibrated_fit_probs
+            )
+            max_cal_gap = _max_calibration_gap(calibrated_ensemble_seasons.reliability, min_n=100)
+
+            market_map = _market_consensus_map(conn)
+            mkt_pairs: list[Prediction] = []
+            ens_matched_pairs: list[Prediction] = []
+            clv_values: list[float] = []
+            for pred, (p_cal, won) in zip(matched_fit_preds, calibrated_fit_probs, strict=True):
+                p_mkt = market_map.get(pred.game_id)
+                if p_mkt is None or not (0.0 < p_mkt < 1.0):
+                    continue
+                mkt_pairs.append((p_mkt, won))
+                ens_matched_pairs.append((p_cal, won))
+                # CLV on favored/selected side: positive when model > market on winning/favored side
+                if p_cal >= 0.5:
+                    clv_values.append(p_cal - p_mkt)
+                else:
+                    clv_values.append((1.0 - p_cal) - (1.0 - p_mkt))
+            if mkt_pairs:
+                market_seasons_metrics = _score_slice("market ML consensus", mkt_pairs)
+                market_matched_ensemble = _score_slice(
+                    "calibrated ensemble (market-matched)", ens_matched_pairs
+                )
+                median_clv_val = median(clv_values)
         ensemble_stress_probs = _ensemble_predictions(
             stress_predictions, sigma_0, ensemble_weights
         )
@@ -439,4 +631,9 @@ def run_moneyline_backtest(
         ensemble_weights=ensemble_weights,
         ensemble_seasons=ensemble_seasons_metrics,
         ensemble_stress=ensemble_stress_metrics,
+        calibrated_ensemble_seasons=calibrated_ensemble_seasons,
+        market_seasons=market_seasons_metrics,
+        market_matched_ensemble=market_matched_ensemble,
+        max_calibration_gap=max_cal_gap,
+        median_clv=median_clv_val,
     )

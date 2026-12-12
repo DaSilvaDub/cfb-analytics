@@ -948,6 +948,16 @@ CREATE TABLE IF NOT EXISTS team_game_box (
 CREATE INDEX IF NOT EXISTS idx_team_game_box_game ON team_game_box(game_id);
 """
 
+MIGRATION_017 = """
+-- Preserve the exact book quote and point-in-time model inputs behind each
+-- frozen OVER-board row. Existing rows remain explicitly unknown provenance.
+ALTER TABLE over_board_snapshots ADD COLUMN line_source TEXT NOT NULL DEFAULT 'legacy_unknown';
+ALTER TABLE over_board_snapshots ADD COLUMN source_book TEXT;
+ALTER TABLE over_board_snapshots ADD COLUMN source_price_american INTEGER;
+ALTER TABLE over_board_snapshots ADD COLUMN quote_captured_utc TEXT;
+ALTER TABLE over_board_snapshots ADD COLUMN evidence_json TEXT NOT NULL DEFAULT '{}';
+"""
+
 
 MIGRATIONS: tuple[tuple[int, str, str, Callable[[sqlite3.Connection], None] | None], ...] = (
     (1, "outlier_ingestion_core", MIGRATION_001, None),
@@ -966,6 +976,7 @@ MIGRATIONS: tuple[tuple[int, str, str, Callable[[sqlite3.Connection], None] | No
     (14, "recruiting_and_transfer_portal", MIGRATION_014, None),
     (15, "team_polls", MIGRATION_015, None),
     (16, "over_board_snapshots_and_team_boxes", MIGRATION_016, None),
+    (17, "over_board_quote_and_model_provenance", MIGRATION_017, None),
 )
 
 

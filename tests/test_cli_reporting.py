@@ -343,6 +343,15 @@ def _seed_game_and_consensus(conn, slate_date: str = "2026-09-05") -> str:
                    -108, 'DraftKings', 0.040, 'PINNACLE', 0.518, 0.520, 0.515, 0.004, '[]')""",
         (game_id,),
     )
+    conn.execute(
+        """INSERT INTO market_consensus
+           (game_id, market, line, side, as_of_utc, n_books, consensus_price,
+            best_price, best_book, hold, anchor, prob_multiplicative, prob_shin,
+            prob_power, prob_spread, flags)
+           VALUES (?, 'SPREAD', 14.0, 'AWAY', '2026-09-05T12:00:00+00:00', 5, -110,
+                   -108, 'DraftKings', 0.040, 'PINNACLE', 0.482, 0.480, 0.485, 0.004, '[]')""",
+        (game_id,),
+    )
     conn.commit()
     return game_id
 

@@ -8,6 +8,7 @@ latest weekly CFBD Elo -- never to SP+.
 
 from __future__ import annotations
 
+import datetime
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
@@ -15,6 +16,32 @@ from dataclasses import dataclass
 AP_POLL_KEYS = frozenset({"ap top 25", "ap poll", "ap"})
 TOP_25 = 25
 CONFERENCE_TOP_N = 2
+EXTREME_RUSH_BLEED_THRESHOLD: float = 190.0
+EXTREME_REC_BLEED_THRESHOLD: float = 270.0
+
+
+def _defensive_bleed(
+    conn: sqlite3.Connection,
+    team_id: str,
+    cutoff_utc: str,
+) -> tuple[float | None, float | None]:
+    """Return (rush_yards_allowed_ypg, pass_yards_allowed_ypg) before cutoff_utc."""
+    row = conn.execute(
+        """SELECT AVG(b.rushing_yards) AS rush_all,
+                  AVG(b.net_passing_yards) AS pass_all
+           FROM team_game_box b
+           JOIN games g ON b.game_id = g.game_id
+           WHERE (g.home_team_id = ? OR g.away_team_id = ?)
+             AND b.team_id != ?
+             AND g.kickoff_utc < ?""",
+        (team_id, team_id, team_id, cutoff_utc),
+    ).fetchone()
+    if row is None:
+        return None, None
+    rush = float(row["rush_all"]) if row["rush_all"] is not None else None
+    pass_yds = float(row["pass_all"]) if row["pass_all"] is not None else None
+    return rush, pass_yds
+
 
 
 @dataclass(frozen=True)
@@ -174,6 +201,27 @@ def select_ranked_slate(
             reasons.append("ap_top_25")
         if home_id in conf_leaders or away_id in conf_leaders:
             reasons.append("conference_top_2")
+
+        # Extreme defense bleed (rush >= 190 YPG, pass >= 270 YPG)
+        home_rush_all, home_pass_all = _defensive_bleed(conn, home_id, str(row["kickoff_utc"]))
+        away_rush_all, away_pass_all = _defensive_bleed(conn, away_id, str(row["kickoff_utc"]))
+        if (home_rush_all is not None and home_rush_all >= EXTREME_RUSH_BLEED_THRESHOLD) or (
+            away_rush_all is not None and away_rush_all >= EXTREME_RUSH_BLEED_THRESHOLD
+        ):
+            reasons.append("extreme_rush_bleed")
+        if (home_pass_all is not None and home_pass_all >= EXTREME_REC_BLEED_THRESHOLD) or (
+            away_pass_all is not None and away_pass_all >= EXTREME_REC_BLEED_THRESHOLD
+        ):
+            reasons.append("extreme_rec_bleed")
+
+        # Midweek standalone slate (Mon-Thu with <= 3 scheduled games)
+        try:
+            slate_dt = datetime.date.fromisoformat(slate_date)
+            if slate_dt.weekday() in (0, 1, 2, 3) and len(games) <= 3:
+                reasons.append("midweek_slate")
+        except ValueError:
+            pass
+
         if not reasons:
             continue
         selected.append(

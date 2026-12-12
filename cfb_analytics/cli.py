@@ -237,8 +237,17 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     SP+-only, Elo-only) have a leakage-safe historical series in this store
     yet.
     """
-    from cfb_analytics.backtest.moneyline import DEFAULT_SEASONS, run_moneyline_backtest
+    from cfb_analytics.backtest.moneyline import (
+        DEFAULT_SEASONS,
+        STRESS_SEASONS,
+        evaluate_promotion_gate,
+        run_moneyline_backtest,
+    )
+    from cfb_analytics.config import promotion
     from cfb_analytics.errors import SchemaError
+    from cfb_analytics.utils import utc_now_iso
+    import json
+    from pathlib import Path
 
     if (args.start_year is None) != (args.end_year is None):
         raise SchemaError("--start-year and --end-year must be given together")
@@ -251,6 +260,30 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     with db.open_db() as conn:
         report = run_moneyline_backtest(conn, seasons)
     print(report.as_text())
+
+    promo_cfg = promotion()
+    fit_seasons = [s for s in seasons if s not in STRESS_SEASONS]
+    passed, checks = evaluate_promotion_gate(report, promo_cfg, n_seasons=len(fit_seasons))
+    print("\n== promotion gate (config/promotion.json) ==")
+    for line in checks:
+        print(f"  {line}")
+    if getattr(args, "promote", False):
+        if not passed:
+            print("PROMOTION REFUSED: one or more criteria failed; status remains 'shadow'.")
+            return 1
+        promo_path = Path(__file__).resolve().parents[1] / "config" / "promotion.json"
+        promo_cfg["status"] = "promoted"
+        promo_cfg["changed_utc"] = utc_now_iso()
+        promo_cfg["evidence"] = {
+            "seasons": list(fit_seasons),
+            "settled_games": report.n_games_calibrated,
+            "max_abs_calibration_gap": report.max_calibration_gap,
+            "ensemble_log_loss": report.market_matched_ensemble.log_loss if report.market_matched_ensemble else None,
+            "market_log_loss": report.market_seasons.log_loss if report.market_seasons else None,
+            "median_clv": report.median_clv,
+        }
+        promo_path.write_text(json.dumps(promo_cfg, indent=2) + "\n", encoding="utf-8")
+        print(f"PROMOTED: updated {promo_path}")
     return 0
 
 
@@ -473,6 +506,8 @@ def _cmd_over_board(args: argparse.Namespace) -> int:
         )
         persist_over_board(conn, args.date, rows)
         conn.commit()
+    report_dir = paths.report_dir(args.date)
+    report_dir.mkdir(parents=True, exist_ok=True)
     if args.json:
         payload = {
             "date": args.date,
@@ -487,6 +522,10 @@ def _cmd_over_board(args: argparse.Namespace) -> int:
                     "market": row.market,
                     "pick": row.pick,
                     "line": row.line,
+                    "line_source": row.line_source,
+                    "source_book": row.source_book,
+                    "source_price_american": row.source_price_american,
+                    "quote_captured_utc": row.quote_captured_utc,
                     "projected": row.projected,
                     "kickoff_et": row.kickoff_et,
                     "kickoff_utc": row.kickoff_utc,
@@ -496,13 +535,20 @@ def _cmd_over_board(args: argparse.Namespace) -> int:
                     "side": row.side,
                     "inclusion_reasons": list(row.inclusion_reasons),
                     "flags": list(row.flags),
+                    "evidence": json.loads(row.evidence_json or "{}"),
                 }
                 for row in rows
             ],
         }
-        print(json.dumps(payload, indent=2))
+        serialized = json.dumps(payload, indent=2)
+        (report_dir / f"{args.date}-over-board.json").write_text(
+            serialized + "\n", encoding="utf-8"
+        )
+        print(serialized)
         return 0
-    print(render_over_confidence_board(args.date, rows, min_prob=args.min_prob))
+    rendered = render_over_confidence_board(args.date, rows, min_prob=args.min_prob)
+    (report_dir / f"{args.date}-over-board.txt").write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
     return 0
 
 
@@ -869,7 +915,8 @@ def _cmd_mispriced(args: argparse.Namespace) -> int:
             except Exception:
                 verdict = GovernanceVerdict(
                     candidate_id=opp_key,
-                    action=GovernanceAction.APPROVE,
+                    action=GovernanceAction.PASS,
+                    notes="Governance evaluation failed; candidate held for review.",
                     disclaimer=SHADOW_MODE_DISCLAIMER,
                 )
             verdicts[opp_key] = verdict
@@ -1413,6 +1460,7 @@ def _cmd_daily(args: argparse.Namespace) -> int:
             with_props=bool(getattr(args, "with_props", False)),
             with_scoring=bool(getattr(args, "with_scoring", False)),
             bootstrap=not args.no_bootstrap,
+            progress=lambda message: print(f"[daily] {message}", flush=True),
         )
     text = report.as_text()
     print(text)
@@ -1535,6 +1583,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backtest_cmd.add_argument(
         "--end-year", type=int, default=None, help="last season, inclusive (default: 2025)"
+    )
+    backtest_cmd.add_argument(
+        "--promote",
+        action="store_true",
+        help="evaluate config/promotion.json gate and promote if all criteria pass",
     )
     backtest_cmd.set_defaults(func=_cmd_backtest)
 
@@ -1773,8 +1826,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-internal-elo", action="store_true", help="skip fitting internal Elo ratings"
     )
     daily.add_argument(
-        "--with-props", action="store_true", help="ingest supported full-game team props"
+        "--with-props", dest="with_props", action="store_true",
+        help="ingest supported full-game team props (enabled by default)",
     )
+    daily.add_argument(
+        "--no-props", dest="with_props", action="store_false",
+        help="skip supported full-game team-prop ingestion",
+    )
+    daily.set_defaults(with_props=True)
     daily.add_argument(
         "--with-scoring", action="store_true", help="evaluate opt-in team-prop candidates"
     )

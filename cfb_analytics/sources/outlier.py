@@ -237,15 +237,11 @@ def parse_odds_rows(
     rows: list[OddsRow] = []
 
     for market in markets:
-        if market.get("periods") or market.get("periodLabel"):
-            continue
-        if str(market.get("marketGroupId") or "GAME").upper() != "GAME":
+        if not is_full_game_market(market):
             continue
         market_code = PROPOSITION_TO_MARKET.get(str(market.get("proposition") or "").upper())
         if market_code is None:
             continue  # DOUBLE_RESULT, WINNING_MARGIN, MONEYLINE_THREE_WAY: out of scope
-        if not is_full_game_market(market):
-            continue  # 1H/2H/quarter lines share the proposition name; never full-game
         market_id = market.get("marketId")
         outcomes = market.get("outcomes")
         if not isinstance(outcomes, list):

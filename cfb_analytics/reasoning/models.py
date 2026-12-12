@@ -326,6 +326,8 @@ class SituationalContext:
     market_total: float | None = None
     market_ml_home_american: int | None = None
     market_ml_away_american: int | None = None
+    qb_home_injury_verified: bool | None = None
+    qb_away_injury_verified: bool | None = None
 
 
 @dataclass(frozen=True)
