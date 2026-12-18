@@ -140,6 +140,12 @@ class TestParseRoles:
         assert spread == {"HOME": -6.5, "AWAY": 6.5}
         assert {r.source for r in rows} == {SOURCE}
 
+    def test_spaced_provider_is_one_book_name(self):
+        rows = parse_close_rows(
+            "g1", provider(provider="Draft Kings"), "2024-09-07T19:29:00+00:00"
+        )
+        assert {r.book for r in rows} == {"DRAFTKINGS"}
+
     def test_close_omits_ml_when_one_side_missing(self):
         rows = parse_close_rows(
             "g1", provider(homeMoneyline=None), "2024-09-07T19:29:00+00:00"
