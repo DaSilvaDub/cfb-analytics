@@ -67,7 +67,9 @@ function Assert-CfbCsv([string]$Path, [string]$Date, [datetime]$StartedUtc) {
     $rows = @(Import-Csv -LiteralPath $Path)
     if ($rows.Count -eq 0) { throw '0 matches in export' }
     foreach ($row in $rows) {
-        if (-not $row.kickoff_et -or ([datetimeoffset]$row.kickoff_et).ToString('yyyy-MM-dd') -ne $Date) { throw 'Export slate-date mismatch' }
+        if (-not $row.kickoff_et -or $row.kickoff_utc -notmatch 'T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$') { throw 'Export lacks offset-bearing kickoff timestamp' }
+        $rowDateEt = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetimeoffset]$row.kickoff_utc, 'Eastern Standard Time').ToString('yyyy-MM-dd')
+        if ($rowDateEt -ne $Date) { throw 'Export slate-date mismatch' }
         if (-not $row.game_id -or $row.game_id -notmatch '^cfbd:') { throw 'Export lacks canonical game identity' }
     }
 }
