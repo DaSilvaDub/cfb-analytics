@@ -7,32 +7,40 @@ print("=========================================================================
 print("             CFB OVER BOARD SNAPSHOT - 2026-10-10 (SATURDAY)")
 print("================================================================================")
 
-cur.execute("""
-    SELECT rank, game_label, pick, market, side, line, projected, over_prob, confidence, tier, family, flags
-    FROM over_board_snapshots
-    WHERE slate_date = '2026-10-10'
-    ORDER BY rank ASC
-    LIMIT 30
-""")
+cur.execute(
+    "\n"
+    "    SELECT rank, game_label, pick, market, side, line, projected, "
+    "over_prob, confidence, tier, family, flags\n"
+    "    FROM over_board_snapshots\n"
+    "    WHERE slate_date = '2026-10-10'\n"
+    "    ORDER BY rank ASC\n"
+    "    LIMIT 30\n"
+)
 
 rows = cur.fetchall()
 for r in rows:
     rank, game_label, pick, market, side, line, proj, prob, conf, tier, family, flags = r
     flags_str = flags if flags else "none"
-    print(f"#{rank:<2} {pick:<22} | {market:<18} {side} {line:<5} (Proj: {proj:.1f}) | P={prob:.3f} Conf={conf:.1f} [{tier}] | Matchup: {game_label} | Flags: {flags_str}")
+    print(
+        f"#{rank:<2} {pick:<22} | {market:<18} {side} {line:<5} (Proj: "
+        f"{proj:.1f}) | P={prob:.3f} Conf={conf:.1f} [{tier}] | Matchup: "
+        f"{game_label} | Flags: {flags_str}"
+    )
 
 print("\n================================================================================")
 print("             ACTIONABLE ON HARDRock (VERIFIED 2-WAY BOOK LINES)")
 print("================================================================================")
-cur.execute("""
-    SELECT rank, game_label, pick, market, side, line, projected, over_prob, confidence, tier, family, flags
-    FROM over_board_snapshots
-    WHERE slate_date = '2026-10-10'
-      AND (flags NOT LIKE '%not_on_hardrock%' OR flags IS NULL)
-      AND (flags NOT LIKE '%inferred_mark%' OR flags IS NULL)
-    ORDER BY rank ASC
-    LIMIT 25
-""")
+cur.execute(
+    "\n"
+    "    SELECT rank, game_label, pick, market, side, line, projected, "
+    "over_prob, confidence, tier, family, flags\n"
+    "    FROM over_board_snapshots\n"
+    "    WHERE slate_date = '2026-10-10'\n"
+    "      AND (flags NOT LIKE '%not_on_hardrock%' OR flags IS NULL)\n"
+    "      AND (flags NOT LIKE '%inferred_mark%' OR flags IS NULL)\n"
+    "    ORDER BY rank ASC\n"
+    "    LIMIT 25\n"
+)
 
 hr_rows = cur.fetchall()
 if not hr_rows:
@@ -40,7 +48,11 @@ if not hr_rows:
 else:
     for r in hr_rows:
         rank, game_label, pick, market, side, line, proj, prob, conf, tier, family, flags = r
-        print(f"#{rank:<2} {pick:<22} | {market:<18} {side} {line:<5} (Proj: {proj:.1f}) | P={prob:.3f} Conf={conf:.1f} [{tier}] | Matchup: {game_label}")
+        print(
+            f"#{rank:<2} {pick:<22} | {market:<18} {side} {line:<5} (Proj: "
+            f"{proj:.1f}) | P={prob:.3f} Conf={conf:.1f} [{tier}] | Matchup: "
+            f"{game_label}"
+        )
 
 print("\n================================================================================")
 print("             MONEYLINE BOARD (TOP MODEL EDGES / AP TOP 25)")

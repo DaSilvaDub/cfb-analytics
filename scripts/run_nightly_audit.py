@@ -1,13 +1,23 @@
-"""Nightly Postgame Audit Engine for NCAA Football Master Pipeline V2.0 (Invariant 28 & Section 12/13).
+"""Nightly Postgame Audit Engine for NCAA Football Master Pipeline V2.0 (Invariant 28 &
+Section 12/13).
 
-Runs after all games on a slate have completed (or for yesterday's slate at 01:45 AM ET):
-1. Verifies completed game scores, team_game_box (rushing/passing/total yards), and player_game_passing (QB stats/QBR).
-   If CFBD rate-limits (HTTP 429) at 1:45 AM ET, automatically backfills verified final scores, team_game_box, and
-   player_game_passing from the official NCAA/ESPN public summary API (site.api.espn.com) using canonical numeric IDs.
-2. Loads the pregame Master Pipeline V2.0 simulation snapshot (<date>-master-v2-sim.json) and frozen over_board_snapshots.
-3. Computes Section 12 Model Validation metrics (Spread MAE/RMSE, Total MAE/RMSE, Win Prob Brier Score & Log Loss) and grades all pregame positive-EV candidates & Over-Board picks against verified box scores.
-4. Writes structured JSON + 12-Section Audit Markdown Digest to data/reports/<date>/<date>-nightly-audit.md.
+Runs after all games on a slate have completed (or for yesterday's slate at 01:45 AM
+ET):
+1. Verifies completed game scores, team_game_box (rushing/passing/total yards), and
+player_game_passing (QB stats/QBR).
+If CFBD rate-limits (HTTP 429) at 1:45 AM ET, automatically backfills verified final
+scores, team_game_box, and
+player_game_passing from the official NCAA/ESPN public summary API (site.api.espn.com)
+using canonical numeric IDs.
+2. Loads the pregame Master Pipeline V2.0 simulation snapshot
+(<date>-master-v2-sim.json) and frozen over_board_snapshots.
+3. Computes Section 12 Model Validation metrics (Spread MAE/RMSE, Total MAE/RMSE, Win
+Prob Brier Score & Log Loss) and grades all pregame positive-EV candidates & Over-Board
+picks against verified box scores.
+4. Writes structured JSON + 12-Section Audit Markdown Digest to
+data/reports/<date>/<date>-nightly-audit.md.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -17,20 +27,22 @@ import sqlite3
 import subprocess
 import sys
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cfb_analytics.reporting.master_reports import (
+    _evaluate_governance_vetoes,
+    master_market_rejections,
+)
+
 FOOTBALL_TZ = ZoneInfo("America/New_York")
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 DB_PATH = REPO_ROOT / "data" / "cfb.sqlite3"
-
-from cfb_analytics.reporting.master_reports import _evaluate_governance_vetoes, master_market_rejections  # noqa: E402
-
 
 def _split_and_grade_market_evals(
     pre: dict,
@@ -52,7 +64,11 @@ def _split_and_grade_market_evals(
             # Legacy snapshots retain their historical research grading semantics.
             vetoes = list(_evaluate_governance_vetoes(pre, ev))
         try:
-            if ev.get("market") == "TEAM_PROP" and ev.get("best_price") is not None and float(ev["best_price"]) < -140:
+            if (
+                ev.get("market") == "TEAM_PROP"
+                and ev.get("best_price") is not None
+                and float(ev["best_price"]) < -140
+            ):
                 vetoes.insert(0, "R-36 Price <-140")
         except (TypeError, ValueError):
             pass
@@ -90,10 +106,12 @@ def _split_and_grade_market_evals(
 
 
 def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) -> bool:
-    """Backfills completed scores, team_game_box, and player_game_passing from ESPN API if CFBD 429'd."""
+    """Backfills completed scores, team_game_box, and player_game_passing from ESPN API if CFBD
+    429'd.
+    """
     cur = conn.cursor()
     updated_any = False
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     for g in games:
         gid = g["game_id"]
@@ -116,10 +134,8 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
             scores_by_tid = {}
             for c in comp.get("competitors", []):
                 tid = f"cfbd:{c.get('team', {}).get('id')}"
-                try:
+                with suppress(TypeError, ValueError):
                     scores_by_tid[tid] = int(c.get("score"))
-                except (TypeError, ValueError):
-                    pass
             g["live_status"] = status_type.get("detail", "In Progress")
             g["live_home_points"] = scores_by_tid.get(g["home_team_id"])
             g["live_away_points"] = scores_by_tid.get(g["away_team_id"])
@@ -128,10 +144,8 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
         scores_by_tid = {}
         for c in comp.get("competitors", []):
             tid = f"cfbd:{c.get('team', {}).get('id')}"
-            try:
+            with suppress(TypeError, ValueError):
                 scores_by_tid[tid] = int(c.get("score"))
-            except (TypeError, ValueError):
-                pass
 
         hid = g["home_team_id"]
         aid = g["away_team_id"]
@@ -139,7 +153,10 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
         a_pts = scores_by_tid.get(aid)
         if h_pts is not None and a_pts is not None:
             cur.execute(
-                "UPDATE games SET home_points=?, away_points=?, completed=1, status='completed' WHERE game_id=?",
+                (
+                    "UPDATE games SET home_points=?, away_points=?, completed=1, "
+                    "status='completed' WHERE game_id=?"
+                ),
                 (h_pts, a_pts, gid),
             )
             g["home_points"] = h_pts
@@ -159,11 +176,12 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
                 continue
             pts = scores_by_tid.get(tid)
             cur.execute(
-                """
-                INSERT OR REPLACE INTO team_game_box
-                (game_id, team_id, rushing_yards, net_passing_yards, total_yards, points, source, ingested_utc)
-                VALUES (?, ?, ?, ?, ?, ?, 'espn_fallback', ?)
-                """,
+                "\n"
+                "                INSERT OR REPLACE INTO team_game_box\n"
+                "                (game_id, team_id, rushing_yards, "
+                "net_passing_yards, total_yards, points, source, ingested_utc)\n"
+                "                VALUES (?, ?, ?, ?, ?, ?, 'espn_fallback', ?)\n"
+                "                ",
                 (gid, tid, rush_yds, pass_yds, tot_yds, pts, now_iso),
             )
             updated_any = True
@@ -189,28 +207,56 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
                         comps = int(c_att[0])
                         atts = int(c_att[1]) if len(c_att) > 1 else 0
                         yds = int(float(st[1]))
-                        avg_y = float(st[2]) if st[2] not in ("--", "") else (yds / atts if atts > 0 else 0.0)
+                        avg_y = (
+                            float(st[2])
+                            if st[2] not in ("--", "")
+                            else (yds / atts if atts > 0 else 0.0)
+                        )
                         tds = int(float(st[3]))
                         ints = int(float(st[4]))
-                        qbr_val = float(st[5]) if len(st) > 5 and st[5] not in ("--", "", None) else None
+                        qbr_val = (
+                            float(st[5]) if len(st) > 5 and st[5] not in ("--", "", None) else None
+                        )
                     except (TypeError, ValueError):
                         continue
 
                     cur.execute(
-                        """
-                        INSERT INTO players (player_id, name, first_seen_utc, last_seen_utc)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(player_id) DO UPDATE SET name=excluded.name, last_seen_utc=excluded.last_seen_utc
-                        """,
+                        "\n"
+                        "                        INSERT INTO players "
+                        "(player_id, name, first_seen_utc, last_seen_utc)\n"
+                        "                        VALUES (?, ?, ?, ?)\n"
+                        "                        ON CONFLICT(player_id) DO "
+                        "UPDATE SET name=excluded.name, "
+                        "last_seen_utc=excluded.last_seen_utc\n"
+                        "                        ",
                         (pid, pname, now_iso, now_iso),
                     )
                     cur.execute(
-                        """
-                        INSERT OR REPLACE INTO player_game_passing
-                        (game_id, team_id, player_id, season, week, completions, attempts, yards, avg_yards, touchdowns, interceptions, qbr, source, ingested_utc)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'espn_fallback', ?)
-                        """,
-                        (gid, tid, pid, g.get("season", 2026), g.get("week"), comps, atts, yds, avg_y, tds, ints, qbr_val, now_iso),
+                        "\n"
+                        "                        INSERT OR REPLACE INTO "
+                        "player_game_passing\n"
+                        "                        (game_id, team_id, "
+                        "player_id, season, week, completions, attempts, "
+                        "yards, avg_yards, touchdowns, interceptions, qbr, "
+                        "source, ingested_utc)\n"
+                        "                        VALUES (?, ?, ?, ?, ?, ?, "
+                        "?, ?, ?, ?, ?, ?, 'espn_fallback', ?)\n"
+                        "                        ",
+                        (
+                            gid,
+                            tid,
+                            pid,
+                            g.get("season", 2026),
+                            g.get("week"),
+                            comps,
+                            atts,
+                            yds,
+                            avg_y,
+                            tds,
+                            ints,
+                            qbr_val,
+                            now_iso,
+                        ),
                     )
                     updated_any = True
 
@@ -220,8 +266,18 @@ def backfill_from_espn_if_needed(conn: sqlite3.Connection, games: list[dict]) ->
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Nightly Postgame Audit for NCAA Football Master Pipeline V2.0")
-    parser.add_argument("--date", type=str, default=None, help="Slate date to audit (YYYY-MM-DD); defaults to yesterday if run before 12:00 PM ET, else today")
+    parser = argparse.ArgumentParser(
+        description="Run Nightly Postgame Audit for NCAA Football Master Pipeline V2.0"
+    )
+    parser.add_argument(
+        "--date",
+        type=str,
+        default=None,
+        help=(
+            "Slate date to audit (YYYY-MM-DD); defaults to yesterday if run before "
+            "12:00 PM ET, else today"
+        ),
+    )
     args = parser.parse_args()
 
     now_et = datetime.now(FOOTBALL_TZ)
@@ -261,7 +317,10 @@ def main() -> None:
         msg = f"No FBS games scheduled on {audit_date}. Nightly audit skipped."
         print(msg)
         with open(audit_md_path, "w", encoding="utf-8") as f:
-            f.write(f"# Nightly Postgame Audit — {audit_date}\n`UNPROMOTED - shadow output, not decision-grade`\n\n{msg}\n")
+            f.write(
+                f"# Nightly Postgame Audit — {audit_date}\n`UNPROMOTED - shadow "
+                f"output, not decision-grade`\n\n{msg}\n"
+            )
         return
 
     # Ensure completed scores and box scores are populated (falls back to ESPN API if CFBD 429'd)
@@ -281,7 +340,7 @@ def main() -> None:
     sim_path = out_dir / f"{audit_date}-master-v2-sim.json"
     sim_by_gid = {}
     if sim_path.exists():
-        with open(sim_path, "r", encoding="utf-8") as f:
+        with open(sim_path, encoding="utf-8") as f:
             sim_data = json.load(f)
             for sg in sim_data.get("games", []):
                 if sg.get("football_date") == audit_date:
@@ -292,7 +351,7 @@ def main() -> None:
     for r in cur.execute("SELECT * FROM players").fetchall():
         d = dict(r)
         pid = d.get("player_id") or d.get("id")
-        name = d.get("name") or f"{d.get('first_name','')} {d.get('last_name','')}".strip()
+        name = d.get("name") or f"{d.get('first_name', '')} {d.get('last_name', '')}".strip()
         if pid and name:
             player_names[str(pid)] = name
 
@@ -312,22 +371,32 @@ def main() -> None:
         a_pts = g["away_points"]
         completed = bool(g["completed"] or (h_pts is not None and a_pts is not None))
 
-        hbox_row = cur.execute("SELECT * FROM team_game_box WHERE game_id=? AND team_id=?", (gid, hid)).fetchone()
-        abox_row = cur.execute("SELECT * FROM team_game_box WHERE game_id=? AND team_id=?", (gid, aid)).fetchone()
+        hbox_row = cur.execute(
+            "SELECT * FROM team_game_box WHERE game_id=? AND team_id=?", (gid, hid)
+        ).fetchone()
+        abox_row = cur.execute(
+            "SELECT * FROM team_game_box WHERE game_id=? AND team_id=?", (gid, aid)
+        ).fetchone()
         hbox = dict(hbox_row) if hbox_row else {}
         abox = dict(abox_row) if abox_row else {}
 
         hqbs = [
             dict(r)
             for r in cur.execute(
-                "SELECT * FROM player_game_passing WHERE game_id=? AND team_id=? ORDER BY attempts DESC",
+                (
+                    "SELECT * FROM player_game_passing WHERE game_id=? AND "
+                    "team_id=? ORDER BY attempts DESC"
+                ),
                 (gid, hid),
             ).fetchall()
         ]
         aqbs = [
             dict(r)
             for r in cur.execute(
-                "SELECT * FROM player_game_passing WHERE game_id=? AND team_id=? ORDER BY attempts DESC",
+                (
+                    "SELECT * FROM player_game_passing WHERE game_id=? AND "
+                    "team_id=? ORDER BY attempts DESC"
+                ),
                 (gid, aid),
             ).fetchall()
         ]
@@ -343,7 +412,9 @@ def main() -> None:
         home_won = (1.0 if h_pts > a_pts else 0.0) if completed else None
 
         proj_margin_home = -pre_m["proj_spread_home"] if "proj_spread_home" in pre_m else None
-        mkt_margin_home = -pre_mk["signed_home_spread"] if pre_mk.get("signed_home_spread") is not None else None
+        mkt_margin_home = (
+            -pre_mk["signed_home_spread"] if pre_mk.get("signed_home_spread") is not None else None
+        )
         proj_total = pre_m.get("proj_total")
         mkt_total = pre_mk.get("primary_total_line")
         win_prob_home = pre_m.get("win_prob_home")
@@ -351,7 +422,9 @@ def main() -> None:
         if completed and win_prob_home is not None and home_won is not None:
             p_clip = max(0.001, min(0.999, float(win_prob_home)))
             brier_list.append((p_clip - home_won) ** 2)
-            logloss_list.append(-(home_won * math.log(p_clip) + (1.0 - home_won) * math.log(1.0 - p_clip)))
+            logloss_list.append(
+                -(home_won * math.log(p_clip) + (1.0 - home_won) * math.log(1.0 - p_clip))
+            )
         if completed and proj_margin_home is not None and actual_margin_home is not None:
             spread_err_list.append(abs(proj_margin_home - actual_margin_home))
         if completed and mkt_margin_home is not None and actual_margin_home is not None:
@@ -418,14 +491,18 @@ def main() -> None:
         "brier_score": round(float(np.mean(brier_list)), 4) if brier_list else None,
         "log_loss": round(float(np.mean(logloss_list)), 4) if logloss_list else None,
         "model_spread_mae": round(float(np.mean(spread_err_list)), 2) if spread_err_list else None,
-        "market_spread_mae": round(float(np.mean(mkt_spread_err_list)), 2) if mkt_spread_err_list else None,
+        "market_spread_mae": round(float(np.mean(mkt_spread_err_list)), 2)
+        if mkt_spread_err_list
+        else None,
         "model_total_mae": round(float(np.mean(total_err_list)), 2) if total_err_list else None,
-        "market_total_mae": round(float(np.mean(mkt_total_err_list)), 2) if mkt_total_err_list else None,
+        "market_total_mae": round(float(np.mean(mkt_total_err_list)), 2)
+        if mkt_total_err_list
+        else None,
     }
 
     payload = {
         "stamp": "UNPROMOTED - shadow output, not decision-grade",
-        "generated_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_utc": datetime.now(UTC).isoformat(),
         "audit_date": audit_date,
         "validation_metrics": metrics,
         "games": audited_games,
@@ -439,7 +516,14 @@ def main() -> None:
         "`UNPROMOTED - shadow output, not decision-grade`",
         f"- **Generated UTC:** `{payload['generated_utc']}`",
         f"- **Games Completed:** `{metrics['games_completed']} / {metrics['games_scheduled']}`",
-        f"- **Section 12 Validation Metrics:** Brier=`{metrics['brier_score']}` | LogLoss=`{metrics['log_loss']}` | Model Spread MAE=`{metrics['model_spread_mae']}` (Market=`{metrics['market_spread_mae']}`) | Model Total MAE=`{metrics['model_total_mae']}` (Market=`{metrics['market_total_mae']}`)",
+        (
+            f"- **Section 12 Validation Metrics:** Brier=`{metrics['brier_score']}` "
+            f"| LogLoss=`{metrics['log_loss']}` | Model Spread "
+            f"MAE=`{metrics['model_spread_mae']}` "
+            f"(Market=`{metrics['market_spread_mae']}`) | Model Total "
+            f"MAE=`{metrics['model_total_mae']}` "
+            f"(Market=`{metrics['market_total_mae']}`)"
+        ),
         "",
         "## 1. Verified Game Results, Box Scores & QB Logs",
     ]
@@ -448,36 +532,104 @@ def main() -> None:
         if ag["completed"]:
             md_lines.append(
                 f"- **Final Score:** Away `{ag['away_points']}` – Home `{ag['home_points']}` "
-                f"(Actual Home Spread: `{-ag['actual_margin_home']:+.1f}`, Actual Total: `{ag['actual_total']}`)"
+                "(Actual Home Spread: "
+                f"`{-ag['actual_margin_home']:+.1f}`, Actual Total: "
+                f"`{ag['actual_total']}`)"
             )
             md_lines.append(
-                f"- **Pregame Model vs Market:** Model Home Spread=`{ag['pregame_model'].get('proj_spread_home')}` "
+                "- **Pregame Model vs Market:** Model Home "
+                f"Spread=`{ag['pregame_model'].get('proj_spread_home')}"
+                "` "
                 f"(Market=`{ag['pregame_market'].get('signed_home_spread')}`), "
-                f"Model Total=`{ag['pregame_model'].get('proj_total')}` (Market=`{ag['pregame_market'].get('primary_total_line')}`), "
+                f"Model Total=`{ag['pregame_model'].get('proj_total')}"
+                "` "
+                f"(Market=`{ag['pregame_market'].get('primary_total_line')}`), "
                 f"WinProb Home=`{ag['pregame_model'].get('win_prob_home')}`"
             )
-            md_lines.append(f"- **Home Box:** `{json.dumps(ag['home_box'])}` | **Away Box:** `{json.dumps(ag['away_box'])}`")
-            md_lines.append(f"- **Home QBs:** `{json.dumps([{k: q.get(k) for k in ('name','completions','attempts','yards','touchdowns','interceptions','qbr')} for q in ag['home_qbs']])}`")
-            md_lines.append(f"- **Away QBs:** `{json.dumps([{k: q.get(k) for k in ('name','completions','attempts','yards','touchdowns','interceptions','qbr')} for q in ag['away_qbs']])}`")
+            md_lines.append(
+                f"- **Home Box:** `{json.dumps(ag['home_box'])}` | **Away "
+                f"Box:** `{json.dumps(ag['away_box'])}`"
+            )
+            md_lines.append(
+                "- **Home QBs:** "
+                + "`"
+                + str(
+                    json.dumps(
+                        [
+                            {
+                                k: q.get(k)
+                                for k in (
+                                    "name",
+                                    "completions",
+                                    "attempts",
+                                    "yards",
+                                    "touchdowns",
+                                    "interceptions",
+                                    "qbr",
+                                )
+                            }
+                            for q in ag["home_qbs"]
+                        ]
+                    )
+                )
+                + "`"
+            )
+            md_lines.append(
+                "- **Away QBs:** "
+                + "`"
+                + str(
+                    json.dumps(
+                        [
+                            {
+                                k: q.get(k)
+                                for k in (
+                                    "name",
+                                    "completions",
+                                    "attempts",
+                                    "yards",
+                                    "touchdowns",
+                                    "interceptions",
+                                    "qbr",
+                                )
+                            }
+                            for q in ag["away_qbs"]
+                        ]
+                    )
+                )
+                + "`"
+            )
             if ag["qualifying_candidates"]:
                 md_lines.append("- **Graded Pregame Qualifying Candidates:**")
                 for c in ag["qualifying_candidates"]:
                     md_lines.append(
-                        f"  - `{c['outcome']}` | `{c['market']} {c['side']} {c['team']} {c['line']}` "
-                        f"@ `{c['best_price']}` (`{c['best_book']}`) | ModelP=`{c['model_prob']*100:.1f}%`, Edge=`{c['edge_prob']*100:+.2f}%`, EV=`{c['ev_roi']*100:+.2f}%`"
+                        f"  - `{c['outcome']}` | `{c['market']} "
+                        f"{c['side']} {c['team']} {c['line']}` "
+                        f"@ `{c['best_price']}` (`{c['best_book']}`) | "
+                        f"ModelP=`{c['model_prob'] * 100:.1f}%`, "
+                        f"Edge=`{c['edge_prob'] * 100:+.2f}%`, "
+                        f"EV=`{c['ev_roi'] * 100:+.2f}%`"
                     )
             if ag.get("vetoed_candidates"):
                 md_lines.append("- **Governance-Vetoed Candidates (Not Actionable):**")
                 for c in ag["vetoed_candidates"]:
                     reasons = "; ".join(c.get("veto_reasons") or ["Vetoed"])
                     md_lines.append(
-                        f"  - `VETOED ({c['outcome']})` | `{c['market']} {c['side']} {c['team']} {c['line']}` "
-                        f"@ `{c['best_price']}` (`{c['best_book']}`) | ModelP=`{c['model_prob']*100:.1f}%`, Edge=`{c['edge_prob']*100:+.2f}%`, EV=`{c['ev_roi']*100:+.2f}%` | Reasons: `{reasons}`"
+                        f"  - `VETOED ({c['outcome']})` | "
+                        f"`{c['market']} {c['side']} {c['team']} "
+                        f"{c['line']}` "
+                        f"@ `{c['best_price']}` (`{c['best_book']}`) | "
+                        f"ModelP=`{c['model_prob'] * 100:.1f}%`, "
+                        f"Edge=`{c['edge_prob'] * 100:+.2f}%`, "
+                        f"EV=`{c['ev_roi'] * 100:+.2f}%` | Reasons: "
+                        f"`{reasons}`"
                     )
         else:
             if ag.get("live_status"):
                 md_lines.append(
-                    f"- **Game In Progress (Late-Window):** Status=`{ag['live_status']}`, Current Score: Away `{ag.get('live_away_points')}` – Home `{ag.get('live_home_points')}`"
+                    f"- **Game In Progress (Late-Window):** "
+                    f"Status=`{ag['live_status']}`, Current Score: Away "
+                    f"`{ag.get('live_away_points')}` – Home "
+                    f"`{ag.get('live_home_points')}`"
                 )
             else:
                 md_lines.append("- *Game not yet marked completed in database.*")
@@ -487,9 +639,8 @@ def main() -> None:
     if audit_md_path.exists():
         existing_text = audit_md_path.read_text(encoding="utf-8", errors="replace")
         if (
-            ("## 12." in existing_text or "## 13." in existing_text or "## 14." in existing_text)
-            and "<!-- AUTO-CARRIED-FORWARD-RULES -->" not in existing_text
-        ):
+            "## 12." in existing_text or "## 13." in existing_text or "## 14." in existing_text
+        ) and "<!-- AUTO-CARRIED-FORWARD-RULES -->" not in existing_text:
             print(
                 f"Preserving existing synthesized comprehensive audit at {audit_md_path} "
                 "(Sections 12-14 present; JSON updated)."
@@ -523,13 +674,15 @@ def main() -> None:
                 md_lines.append("")
                 for k_hdr in ("KEEP", "CHANGE", "REMOVE"):
                     md_lines.append(f"### {k_hdr}")
-                    for item in (s13.get(k_hdr) or s13.get(k_hdr.lower()) or []):
+                    for item in s13.get(k_hdr) or s13.get(k_hdr.lower()) or []:
                         md_lines.append(f"- {item}")
                     md_lines.append("")
                 md_lines.append("## 14. Top 5 Priority Improvements")
                 md_lines.append("")
                 for idx, item in enumerate(s14, 1):
-                    md_lines.append(f"{idx}. **{item.get('title', 'Improvement')}**: {item.get('detail', '')}")
+                    md_lines.append(
+                        f"{idx}. **{item.get('title', 'Improvement')}**: {item.get('detail', '')}"
+                    )
                 md_lines.append("")
         except Exception:
             pass

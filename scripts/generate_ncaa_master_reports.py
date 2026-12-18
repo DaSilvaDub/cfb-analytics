@@ -2,31 +2,43 @@
 """CLI to generate NCAAF Master Daily Slate Report & Individual Matchup Master Reports.
 
 Usage:
-    python scripts/generate_ncaa_master_reports.py --date 2026-11-10
-    python scripts/generate_ncaa_master_reports.py --date 2026-11-10 --away WMU --home AKR --run-type single_matchup
+python scripts/generate_ncaa_master_reports.py --date 2026-11-10
+python scripts/generate_ncaa_master_reports.py --date 2026-11-10 --away WMU --home AKR
+--run-type single_matchup
 """
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-from pathlib import Path
 import sys
+from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cfb_analytics.reporting.master_reports import (
+    generate_ncaa_master_reports_for_date,
+)
 
-from cfb_analytics.reporting.master_reports import generate_ncaa_master_reports_for_date  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate NCAAF Master Daily & Matchup Master Reports.")
-    parser.add_argument("--date", default=None, help="Slate date YYYY-MM-DD (default: today US Eastern).")
-    parser.add_argument("--away", default=None, help="Optional away team filter for single-matchup run.")
-    parser.add_argument("--home", default=None, help="Optional home team filter for single-matchup run.")
-    parser.add_argument("--run-type", default="manual", choices=["scheduled", "manual", "single_matchup"])
+    parser = argparse.ArgumentParser(
+        description="Generate NCAAF Master Daily & Matchup Master Reports."
+    )
+    parser.add_argument(
+        "--date", default=None, help="Slate date YYYY-MM-DD (default: today US Eastern)."
+    )
+    parser.add_argument(
+        "--away", default=None, help="Optional away team filter for single-matchup run."
+    )
+    parser.add_argument(
+        "--home", default=None, help="Optional home team filter for single-matchup run."
+    )
+    parser.add_argument(
+        "--run-type", default="manual", choices=["scheduled", "manual", "single_matchup"]
+    )
     args = parser.parse_args(argv)
 
     slate_date = args.date or datetime.now(ZoneInfo("America/New_York")).date().isoformat()

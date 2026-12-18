@@ -1,7 +1,6 @@
 import json
-from pathlib import Path
 
-with open("data/reports/2026-11-07/2026-11-07-master-v2-sim.json", "r", encoding="utf-8") as f:
+with open("data/reports/2026-11-07/2026-11-07-master-v2-sim.json", encoding="utf-8") as f:
     data = json.load(f)
 
 for g in data["games"]:
@@ -20,4 +19,8 @@ for g in data["games"]:
                 evr = ev["ev_roi"] * 100
                 edg = ev["edge_prob"] * 100
                 ptot = g["model"]["proj_total"]
-                print(f"{an} @ {hn} | {sd} {ln} | Best: {bp} ({bb}) Cons: {cp} ({nb} bks) | ModP: {mp:.1f}%, EV: {evr:+.2f}%, Edge: {edg:+.2f}% | ProjTot: {ptot}")
+                print(
+                    f"{an} @ {hn} | {sd} {ln} | Best: {bp} ({bb}) Cons: {cp} "
+                    f"({nb} bks) | ModP: {mp:.1f}%, EV: {evr:+.2f}%, Edge: "
+                    f"{edg:+.2f}% | ProjTot: {ptot}"
+                )

@@ -18,10 +18,18 @@ games = [
 ]
 
 for label, gid in games:
-    w = cur.execute("SELECT * FROM weather WHERE game_id=? ORDER BY as_of_utc DESC LIMIT 1", (gid,)).fetchone()
+    w = cur.execute(
+        "SELECT * FROM weather WHERE game_id=? ORDER BY as_of_utc DESC LIMIT 1", (gid,)
+    ).fetchone()
     if w:
         wd = dict(w)
-        temp_f = round(wd.get('temp_c', 0) * 9/5 + 32, 1) if wd.get('temp_c') is not None else None
-        print(f"{label} ({gid}): Temp {temp_f}F ({wd.get('temp_c')}C), Wind {wd.get('wind_kph')} kph, Gusts {wd.get('wind_gust_kph')} kph, Precip {wd.get('precip_mm')} mm, Prob {wd.get('precip_prob')}%")
+        temp_f = (
+            round(wd.get("temp_c", 0) * 9 / 5 + 32, 1) if wd.get("temp_c") is not None else None
+        )
+        print(
+            f"{label} ({gid}): Temp {temp_f}F ({wd.get('temp_c')}C), Wind "
+            f"{wd.get('wind_kph')} kph, Gusts {wd.get('wind_gust_kph')} kph, "
+            f"Precip {wd.get('precip_mm')} mm, Prob {wd.get('precip_prob')}%"
+        )
     else:
         print(f"{label} ({gid}): No weather record")

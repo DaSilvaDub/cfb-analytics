@@ -1,5 +1,4 @@
 import sqlite3
-import numpy as np
 
 con = sqlite3.connect("data/cfb.sqlite3")
 con.row_factory = sqlite3.Row
@@ -19,7 +18,12 @@ ariz_boxes = cur.execute("""
 
 print("--- Arizona 2026 Game Boxes ---")
 for b in ariz_boxes:
-    print(f"{b['football_date']} vs {b['home_school'] if b['away_team_id']=='cfbd:12' else b['away_school']}: Rush={b['rushing_yards']}, Pass={b['net_passing_yards']}, Total={b['total_yards']}, Pts={b['points']}")
+    print(
+        f"{b['football_date']} vs "
+        f"{b['home_school'] if b['away_team_id'] == 'cfbd:12' else b['away_school']}"
+        f": Rush={b['rushing_yards']}, Pass={b['net_passing_yards']},"
+        f" Total={b['total_yards']}, Pts={b['points']}"
+    )
 
 # Texas Tech stats (cfbd:2641)
 tt_boxes = cur.execute("""
@@ -35,7 +39,12 @@ tt_boxes = cur.execute("""
 
 print("\n--- Texas Tech 2026 Game Boxes ---")
 for b in tt_boxes:
-    print(f"{b['football_date']} vs {b['home_school'] if b['away_team_id']=='cfbd:2641' else b['away_school']}: Rush={b['rushing_yards']}, Pass={b['net_passing_yards']}, Total={b['total_yards']}, Pts={b['points']}")
+    print(
+        f"{b['football_date']} vs "
+        f"{b['home_school'] if b['away_team_id'] == 'cfbd:2641' else b['away_school']}"
+        f": Rush={b['rushing_yards']}, Pass={b['net_passing_yards']},"
+        f" Total={b['total_yards']}, Pts={b['points']}"
+    )
 
 # Opponent defensive stats
 ariz_opp_boxes = cur.execute("""
@@ -60,7 +69,11 @@ tt_opp_boxes = cur.execute("""
 
 print("\n--- What Opponents do vs Texas Tech Defense ---")
 for b in tt_opp_boxes:
-    print(f"{b['football_date']}: Opp Rush={b['rushing_yards']}, Opp Pass={b['net_passing_yards']}, Opp Total={b['total_yards']}, Opp Pts={b['points']}")
+    print(
+        f"{b['football_date']}: Opp Rush={b['rushing_yards']}, Opp "
+        f"Pass={b['net_passing_yards']}, Opp Total={b['total_yards']}, Opp "
+        f"Pts={b['points']}"
+    )
 
 # Passing / Completions stats
 ariz_pass = cur.execute("""
@@ -68,11 +81,19 @@ ariz_pass = cur.execute("""
 """).fetchall()
 print("\n--- Arizona Passing Logs ---")
 for p in ariz_pass:
-    print(f"Week {p['week']}: Comps={p['completions']}/{p['attempts']}, Yds={p['yards']}, TD={p['touchdowns']}, INT={p['interceptions']}, QBR={p['qbr']}")
+    print(
+        f"Week {p['week']}: Comps={p['completions']}/{p['attempts']}, "
+        f"Yds={p['yards']}, TD={p['touchdowns']}, INT={p['interceptions']}, "
+        f"QBR={p['qbr']}"
+    )
 
 tt_pass = cur.execute("""
     SELECT * FROM player_game_passing WHERE team_id = 'cfbd:2641' AND season = 2026 ORDER BY week
 """).fetchall()
 print("\n--- Texas Tech Passing Logs ---")
 for p in tt_pass:
-    print(f"Week {p['week']}: Comps={p['completions']}/{p['attempts']}, Yds={p['yards']}, TD={p['touchdowns']}, INT={p['interceptions']}, QBR={p['qbr']}")
+    print(
+        f"Week {p['week']}: Comps={p['completions']}/{p['attempts']}, "
+        f"Yds={p['yards']}, TD={p['touchdowns']}, INT={p['interceptions']}, "
+        f"QBR={p['qbr']}"
+    )

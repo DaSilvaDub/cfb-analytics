@@ -20,11 +20,12 @@ carries canonical ids. Confusing the two is the easy mistake here.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import Callable, TypeVar
+from typing import TypeVar
 
-from cfb_analytics.errors import AuthRequiredError, SchemaError, SourceError
+from cfb_analytics.errors import AuthRequiredError, SchemaError
 from cfb_analytics.features.team_props import build_team_prop_consensus
 from cfb_analytics.ingest import store
 from cfb_analytics.ingest.identity import CanonicalResolver, EventResolution
@@ -231,11 +232,9 @@ def _ingest_odds(conn, client, resolved, captured_utc, summary, run) -> None:
 
 
 def _ingest_injuries(conn, client, resolved, captured_utc, summary, run) -> None:
-    feed_teams = sorted({
-        record[side]["team_id"]
-        for record, _resolution in resolved
-        for side in ("home", "away")
-    })
+    feed_teams = sorted(
+        {record[side]["team_id"] for record, _resolution in resolved for side in ("home", "away")}
+    )
     fetched = dict(_fetch_many(feed_teams, client.fetch_team_injuries))
     for record, resolution in resolved:
         canonical_game = resolution.game_id

@@ -35,13 +35,17 @@ from cfb_analytics.reasoning.weather import (
 )
 
 
-def _load_weather(conn: sqlite3.Connection, game_id: str, venue_id: str | None, *, cutoff: str | None = None) -> WeatherProfile:
+def _load_weather(
+    conn: sqlite3.Connection, game_id: str, venue_id: str | None, *, cutoff: str | None = None
+) -> WeatherProfile:
     """Load latest pre-kickoff weather or fallback to venue indoor/neutral default."""
     try:
         w_row = conn.execute(
-            """SELECT temp_c, wind_kph, wind_gust_kph, precip_mm, precip_prob, humidity, is_indoor
-               FROM weather WHERE game_id = ? AND (? IS NULL OR julianday(as_of_utc) <= julianday(?))
-               ORDER BY as_of_utc DESC LIMIT 1""",
+            "SELECT temp_c, wind_kph, wind_gust_kph, precip_mm, "
+            "precip_prob, humidity, is_indoor\n"
+            "               FROM weather WHERE game_id = ? AND (? IS NULL "
+            "OR julianday(as_of_utc) <= julianday(?))\n"
+            "               ORDER BY as_of_utc DESC LIMIT 1",
             (game_id, cutoff, cutoff),
         ).fetchone()
     except sqlite3.OperationalError:
@@ -413,14 +417,28 @@ def load_situational_context_for_game(
     away_team = g["away_alias"] or g["away_school"] or "AWAY"
 
     weather = _load_weather(conn, game_id, g["venue_id"], cutoff=cutoff)
-    tape_home = _load_tape_profile(conn, home_id, home_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc)
-    tape_away = _load_tape_profile(conn, away_id, away_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc)
+    tape_home = _load_tape_profile(
+        conn, home_id, home_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc
+    )
+    tape_away = _load_tape_profile(
+        conn, away_id, away_team, min(kickoff_utc, cutoff) if cutoff else kickoff_utc
+    )
 
     qb_home_conf, qb_home_name, qb_home_share = _load_qb_status(
-        conn, home_id, season, min(kickoff_utc, cutoff) if cutoff else kickoff_utc, game_id, cutoff=cutoff
+        conn,
+        home_id,
+        season,
+        min(kickoff_utc, cutoff) if cutoff else kickoff_utc,
+        game_id,
+        cutoff=cutoff,
     )
     qb_away_conf, qb_away_name, qb_away_share = _load_qb_status(
-        conn, away_id, season, min(kickoff_utc, cutoff) if cutoff else kickoff_utc, game_id, cutoff=cutoff
+        conn,
+        away_id,
+        season,
+        min(kickoff_utc, cutoff) if cutoff else kickoff_utc,
+        game_id,
+        cutoff=cutoff,
     )
 
     trench_home = _load_trench_attrition(conn, game_id, home_id, cutoff=cutoff)
@@ -438,7 +456,9 @@ def load_situational_context_for_game(
         rest_away = 7.0
 
     travel_tax = _load_travel_tax(conn, g["venue_id"], away_id, kickoff_et)
-    mkt_spread, mkt_total, ml_home, ml_away = market_lines if market_lines is not None else _load_market_lines(conn, game_id)
+    mkt_spread, mkt_total, ml_home, ml_away = (
+        market_lines if market_lines is not None else _load_market_lines(conn, game_id)
+    )
 
     return SituationalContext(
         game_id=game_id,

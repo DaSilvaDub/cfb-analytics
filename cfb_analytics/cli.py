@@ -237,6 +237,9 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     SP+-only, Elo-only) have a leakage-safe historical series in this store
     yet.
     """
+    import json
+    from pathlib import Path
+
     from cfb_analytics.backtest.moneyline import (
         DEFAULT_SEASONS,
         STRESS_SEASONS,
@@ -246,8 +249,6 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     from cfb_analytics.config import promotion
     from cfb_analytics.errors import SchemaError
     from cfb_analytics.utils import utc_now_iso
-    import json
-    from pathlib import Path
 
     if (args.start_year is None) != (args.end_year is None):
         raise SchemaError("--start-year and --end-year must be given together")
@@ -278,7 +279,9 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
             "seasons": list(fit_seasons),
             "settled_games": report.n_games_calibrated,
             "max_abs_calibration_gap": report.max_calibration_gap,
-            "ensemble_log_loss": report.market_matched_ensemble.log_loss if report.market_matched_ensemble else None,
+            "ensemble_log_loss": report.market_matched_ensemble.log_loss
+            if report.market_matched_ensemble
+            else None,
             "market_log_loss": report.market_seasons.log_loss if report.market_seasons else None,
             "median_clv": report.median_clv,
         }
@@ -1833,11 +1836,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-internal-elo", action="store_true", help="skip fitting internal Elo ratings"
     )
     daily.add_argument(
-        "--with-props", dest="with_props", action="store_true",
+        "--with-props",
+        dest="with_props",
+        action="store_true",
         help="ingest supported full-game team props (enabled by default)",
     )
     daily.add_argument(
-        "--no-props", dest="with_props", action="store_false",
+        "--no-props",
+        dest="with_props",
+        action="store_false",
         help="skip supported full-game team-prop ingestion",
     )
     daily.set_defaults(with_props=True)

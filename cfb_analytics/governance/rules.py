@@ -289,7 +289,7 @@ class HomePowerSmashScriptRule(BaseGrokRule):
                 target_market_override="FIRST_HALF_SPREAD",
                 confidence_delta=-1.0,
                 notes="Rule A: Downgrade full-game cover in favor of 1H spread to avoid 4Q "
-                      "starter substitutions.",
+                "starter substitutions.",
             )
 
         return self._neutral()
@@ -586,7 +586,9 @@ class ThinDogTrapRule(BaseGrokRule):
         )
         if opp_qb_share < 0.70:
             opp_qb_injured = True
-        verified_injury = context.qb_away_injury_verified if is_dog_home else context.qb_home_injury_verified
+        verified_injury = (
+            context.qb_away_injury_verified if is_dog_home else context.qb_home_injury_verified
+        )
         if verified_injury is not None:
             opp_qb_injured = verified_injury
 
@@ -691,7 +693,7 @@ class HighScoringConferenceRule(BaseGrokRule):
                 triggered=True,
                 action=GovernanceAction.VETO,
                 counter_thesis="Rule E: Both offenses average 30+ PPG in conference play; do not "
-                               "bet UNDER.",
+                "bet UNDER.",
                 confidence_delta=-4.0,
                 parlay_eligible=False,
             )
@@ -704,7 +706,7 @@ class HighScoringConferenceRule(BaseGrokRule):
                 action=GovernanceAction.DOWNGRADE,
                 confidence_delta=-1.0,
                 notes="Rule E: Target OVER first, side second due to high fourth-quarter variance "
-                      "in shootouts.",
+                "in shootouts.",
             )
 
         return self._neutral()
@@ -782,7 +784,7 @@ class FirstHalfPreferenceRule(BaseGrokRule):
                     confidence_delta=1.0,
                     parlay_eligible=True,
                     notes="Rule F Approved: 1H spread captures maximum starter tempo and "
-                          "intensity without backdoor risk.",
+                    "intensity without backdoor risk.",
                 )
             return self._neutral()
 
@@ -799,7 +801,7 @@ class FirstHalfPreferenceRule(BaseGrokRule):
             ),
             confidence_delta=-1.5,
             notes="Rule F: Massive full-game blowout covers risk 4th quarter substitutions and "
-                  "backdoor drives; prefer 1H spread (-14 to -17).",
+            "backdoor drives; prefer 1H spread (-14 to -17).",
         )
 
 

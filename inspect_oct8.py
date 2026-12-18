@@ -1,6 +1,6 @@
 import sqlite3
 
-con = sqlite3.connect('data/cfb.sqlite3')
+con = sqlite3.connect("data/cfb.sqlite3")
 cur = con.cursor()
 
 print("Teams schema:")
@@ -12,15 +12,20 @@ for row in cur.execute("SELECT team_id, school FROM teams"):
     teams[row[0]] = row[1]
 
 print("\nGames on 2026-10-08:")
-query = """
-SELECT game_id, football_date, kickoff_utc, home_team_id, away_team_id, home_points, away_points, completed, status
-FROM games
-WHERE football_date = '2026-10-08'
-"""
+query = (
+    "\n"
+    "SELECT game_id, football_date, kickoff_utc, home_team_id, away_team_id, "
+    "home_points, away_points, completed, status\n"
+    "FROM games\n"
+    "WHERE football_date = '2026-10-08'\n"
+)
 for row in cur.execute(query):
     home_name = teams.get(row[3], row[3])
     away_name = teams.get(row[4], row[4])
-    print(f"Game: {away_name} at {home_name} ({row[0]}) | Score: {row[6]} - {row[5]} | Status: {row[8]} | Completed: {row[7]}")
+    print(
+        f"Game: {away_name} at {home_name} ({row[0]}) | Score: {row[6]} - "
+        f"{row[5]} | Status: {row[8]} | Completed: {row[7]}"
+    )
 
 print("\nBox scores on 2026-10-08:")
 box_query = """
