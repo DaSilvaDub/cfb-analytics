@@ -217,7 +217,7 @@ def ingest_lines(
     year: int,
     *,
     week: int | None = None,
-    season_type: str = "regular",
+    season_type: str = "both",
     captured_utc: str | None = None,
 ) -> LinesIngestSummary:
     from cfb_analytics.utils import utc_now_iso
