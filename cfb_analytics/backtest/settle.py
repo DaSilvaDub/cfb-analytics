@@ -475,7 +475,9 @@ def settle_slate(
         team_key = (r["game_id"], r["team_id"])
         if latest_tp.setdefault(team_key, r["as_of_utc"]) != r["as_of_utc"]:
             continue
-        slot = paired_tp.setdefault((*team_key, r["line"]), {**dict(r), "OVER": None, "UNDER": None})
+        slot = paired_tp.setdefault(
+            (*team_key, r["line"]), {**dict(r), "OVER": None, "UNDER": None}
+        )
         slot[r["side"]] = r
 
     bets_by_team: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
