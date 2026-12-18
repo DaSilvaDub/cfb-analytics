@@ -76,8 +76,10 @@ class SlateReport:
     notes: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
+        from cfb_analytics.features.over_confidence import hold_breakdown
+
         counts = {family: len(self.rows.get(family, [])) for family in ("ML", "SPREAD", "TOTAL")}
-        counts["YARDAGE"] = len(self.yardage)
+        counts["YARDAGE"] = int(hold_breakdown(self.yardage)["playable"])
         return counts
 
 

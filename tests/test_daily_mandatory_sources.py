@@ -9,6 +9,10 @@ was published.
 
 from __future__ import annotations
 
+import sqlite3
+import subprocess
+import sys
+import textwrap
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -256,10 +260,89 @@ def test_cli_daily_returns_nonzero_and_annotates_a_mandatory_429(conn, monkeypat
     assert "429" in captured.out
 
 
-def test_publish_step_runs_only_after_a_successful_daily_ingest():
-    text = Path(__file__).resolve().parents[1].joinpath(
+def _workflow_text() -> str:
+    return Path(__file__).resolve().parents[1].joinpath(
         ".github", "workflows", "daily-ingest.yml"
     ).read_text(encoding="utf-8")
+
+
+def _publish_python(text: str) -> str:
+    start = text.index("<<'PYEOF'\n") + len("<<'PYEOF'\n")
+    body = text[start:text.index("PYEOF", start)]
+    return textwrap.dedent(body)
+
+
+def test_publish_step_runs_only_after_a_successful_daily_ingest():
+    text = _workflow_text()
     assert "id: daily" in text
     assert "steps.daily.outcome == 'success'" in text
     assert "REFUSING TO PUBLISH" in text
+
+
+def test_publish_vacuums_and_xz_snapshot_roundtrips(tmp_path: Path):
+    """GitHub rejects cfb.sqlite3.gz at 100 MiB (GH001, daily-ingest run 110).
+
+    On the 2026-12-12 data branch, gzip -6 was 98.71 MiB and gzip -9 after
+    VACUUM was still 86.8 MiB. One day of odds crossed the cap. Publish must
+    VACUUM, then write xz -6, and restore must still gunzip the previous snapshot.
+    """
+    text = _workflow_text()
+    script = _publish_python(text)
+    publish = text.split("- name: Publish database", 1)[1]
+    restore = text.split("- name: Restore database from the data branch", 1)[1]
+    restore = restore.split("\n      - name:", 1)[0]
+
+    assert 'conn.execute("VACUUM")' in script
+    assert "xz -c -6" in publish
+    assert "cfb.sqlite3.xz" in publish
+    assert "gzip -c" not in publish
+    assert "xz -dc" in restore
+    assert restore.index("xz -dc") < restore.index("gunzip")
+
+    db = tmp_path / "cfb.sqlite3"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE games (game_id TEXT PRIMARY KEY, note TEXT)")
+    conn.execute("INSERT INTO games VALUES ('g1', 'keep')")
+    conn.execute("CREATE TABLE pad (blob BLOB)")
+    blob = b"x" * 8000
+    conn.executemany("INSERT INTO pad (blob) VALUES (?)", [(blob,)] * 400)
+    conn.execute("DELETE FROM pad")
+    conn.commit()
+    before_pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    freelist = conn.execute("PRAGMA freelist_count").fetchone()[0]
+    conn.close()
+    assert freelist > 0
+
+    runnable = script.replace(
+        'sqlite3.connect("data/cfb.sqlite3")',
+        f"sqlite3.connect({str(db)!r})",
+    )
+    subprocess.run([sys.executable, "-c", runnable], check=True)
+
+    conn = sqlite3.connect(db)
+    assert conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
+    assert conn.execute("PRAGMA page_count").fetchone()[0] < before_pages
+    assert conn.execute("SELECT note FROM games WHERE game_id = 'g1'").fetchone()[0] == "keep"
+    conn.close()
+
+    xz_path = tmp_path / "cfb.sqlite3.xz"
+    with xz_path.open("wb") as fh:
+        subprocess.run(["xz", "-c", "-6", str(db)], check=True, stdout=fh)
+    restored = tmp_path / "from-xz.sqlite3"
+    with xz_path.open("rb") as src, restored.open("wb") as fh:
+        subprocess.run(["xz", "-dc"], check=True, stdin=src, stdout=fh)
+    conn = sqlite3.connect(restored)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("SELECT note FROM games WHERE game_id = 'g1'").fetchone()[0] == "keep"
+    conn.close()
+
+    gz_path = tmp_path / "cfb.sqlite3.gz"
+    with gz_path.open("wb") as fh:
+        subprocess.run(["gzip", "-c", "-6", str(db)], check=True, stdout=fh)
+    from_gz = tmp_path / "from-gz.sqlite3"
+    with gz_path.open("rb") as src, from_gz.open("wb") as fh:
+        subprocess.run(["gunzip"], check=True, stdin=src, stdout=fh)
+    conn = sqlite3.connect(from_gz)
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert conn.execute("SELECT note FROM games WHERE game_id = 'g1'").fetchone()[0] == "keep"
+    conn.close()

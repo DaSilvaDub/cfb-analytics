@@ -16,7 +16,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from cfb_analytics import config
-from cfb_analytics.utils import FOOTBALL_TZ, football_date, utc_now_iso
+from cfb_analytics.features.current_market import primary_lines
+from cfb_analytics.utils import FOOTBALL_TZ, american_to_decimal, football_date, utc_now_iso
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ class SlateSettlement:
     team_props_fav_hits: int = 0
     team_props_evaluated: int = 0
     team_props_pushes: int = 0
+    team_props_units: float = 0.0
     clv_summary: LineMoveSummary | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -157,7 +159,8 @@ class SlateSettlement:
                     f"({tp_pct:.1f}%)"
                 )
             if self.team_props_pushes:
-                lines.append(f"  Pushes: {self.team_props_pushes}")
+                lines.append(f"  Pushes: {self.team_props_pushes} (refund, 0 units)")
+            lines.append(f"  Units: {self.team_props_units:+.2f}")
 
         if self.clv_summary is not None and (
             self.clv_summary.spread_moves_tracked > 0 or self.clv_summary.totals_moves_tracked > 0
@@ -211,11 +214,42 @@ def _compute_calibration_metrics(
     return brier, ece, log_loss
 
 
+def _side_prob(row: dict[str, Any]) -> float:
+    return float(row["prob_shin"] or row["prob_multiplicative"] or 0.5)
+
+
+def _primary_team_points_bet(pairs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One line per team: widest book coverage, then the price nearest even."""
+
+    def rank(pair: dict[str, Any]) -> tuple[int, float, float]:
+        over, under = pair["OVER"], pair["UNDER"]
+        coverage = min(int(over["n_books"] or 0), int(under["n_books"] or 0))
+        balance = -min(abs(_side_prob(over) - 0.5), abs(_side_prob(under) - 0.5))
+        hold_raw = over["hold"] if over["hold"] is not None else under["hold"]
+        return (coverage, balance, -float(hold_raw or 0.0))
+
+    return max(pairs, key=rank)
+
+
+def _grade_team_points_bet(
+    actual: float, line: float, side: str, price: Any
+) -> tuple[str, float]:
+    """Grade one team-points bet against its own line. An exact landing refunds the stake."""
+    if actual == line:
+        return "push", 0.0
+    won = actual > line if side == "OVER" else actual < line
+    if not won:
+        return "loss", -1.0
+    decimal = american_to_decimal(price)
+    return "win", 0.0 if decimal is None else decimal - 1.0
+
+
 def _is_newer_capture(candidate: str | None, kept: str | None) -> bool:
     """True when ``candidate`` is strictly later than the capture already kept.
 
-    Moneyline and game totals keep, per side, the newest ``as_of_utc`` strictly
-    before kickoff. Nothing kept yet is older. An empty stamp sorts first.
+    Nothing kept yet is older. An empty stamp sorts first. Moneyline and team
+    totals keep, per side, the newest stamp strictly before kickoff. Game
+    totals use that stamp, then the primary line of the capture.
     """
     return kept is None or (candidate or "") > (kept or "")
 
@@ -377,33 +411,40 @@ def settle_slate(
     # 2. Game Totals Evaluation
     total_query = """
         SELECT g.game_id, g.home_points, g.away_points,
-               c.side, c.line, c.as_of_utc
+               c.market, c.side, c.line, c.as_of_utc, c.n_books,
+               c.prob_shin, c.prob_multiplicative, c.hold
         FROM market_consensus c
         JOIN games g ON g.game_id = c.game_id
         WHERE g.football_date = ? AND c.market = 'TOTAL'
           AND c.as_of_utc < g.kickoff_utc
         ORDER BY g.game_id, c.as_of_utc DESC
     """
-    totals_by_game: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"sides": {}, "home_score": None, "away_score": None}
-    )
+    totals_by_game: dict[str, dict[str, Any]] = {}
     for row in conn.execute(total_query, (slate_date,)):
         gid = row["game_id"]
-        entry = totals_by_game[gid]
-        entry["home_score"] = row["home_points"]
-        entry["away_score"] = row["away_points"]
-        side = row["side"]
-        existing = entry["sides"].get(side)
-        kept = None if existing is None else existing["as_of_utc"]
-        if _is_newer_capture(row["as_of_utc"], kept):
-            entry["sides"][side] = row
+        entry = totals_by_game.get(gid)
+        if entry is None:
+            entry = {
+                "rows": [],
+                "as_of_utc": None,
+                "home_score": row["home_points"],
+                "away_score": row["away_points"],
+            }
+            totals_by_game[gid] = entry
+        stamp = row["as_of_utc"]
+        if _is_newer_capture(stamp, entry["as_of_utc"]):
+            entry["as_of_utc"] = stamp
+            entry["rows"] = [dict(row)]
+        elif stamp == entry["as_of_utc"]:
+            entry["rows"].append(dict(row))
 
     overs = unders = pushes = 0
-    for _gid, data in totals_by_game.items():
+    for data in totals_by_game.values():
         if data["home_score"] is None or data["away_score"] is None:
             continue
-        over = data["sides"].get("OVER")
-        under = data["sides"].get("UNDER")
+        sides = {str(row["side"]): row for row in primary_lines(data["rows"])}
+        over = sides.get("OVER")
+        under = sides.get("UNDER")
         if over is None or under is None or over["line"] != under["line"]:
             continue
         actual = data["home_score"] + data["away_score"]
@@ -418,7 +459,8 @@ def settle_slate(
     # 3. Team Props Evaluation
     tp_query = """
         SELECT tp.game_id, tp.team_id, tp.line, tp.side, tp.as_of_utc,
-               tp.prob_shin, tp.prob_multiplicative,
+               tp.prob_shin, tp.prob_multiplicative, tp.n_books,
+               tp.consensus_price, tp.hold,
                g.home_team_id, g.home_points, g.away_points
         FROM team_prop_consensus tp
         JOIN games g ON g.game_id = tp.game_id
@@ -426,47 +468,44 @@ def settle_slate(
           AND tp.as_of_utc < g.kickoff_utc
         ORDER BY tp.game_id, tp.team_id, tp.as_of_utc DESC
     """
-    paired_tp: dict[tuple[str, str], dict[str, Any]] = {}
+    # Rank lines within the newest pre-kickoff capture only.
+    paired_tp: dict[tuple[str, str, float], dict[str, Any]] = {}
+    latest_tp: dict[tuple[str, str], str] = {}
     for r in conn.execute(tp_query, (slate_date,)):
-        key = (r["game_id"], r["team_id"])
-        slot = paired_tp.get(key)
-        if slot is None:
-            slot = {
-                "team_id": r["team_id"],
-                "home_team_id": r["home_team_id"],
-                "home_points": r["home_points"],
-                "away_points": r["away_points"],
-                "OVER": None,
-                "UNDER": None,
-            }
-            paired_tp[key] = slot
-        side = r["side"]
-        existing = slot[side]
-        kept = None if existing is None else existing["as_of_utc"]
-        if _is_newer_capture(r["as_of_utc"], kept):
-            slot[side] = r
+        team_key = (r["game_id"], r["team_id"])
+        if latest_tp.setdefault(team_key, r["as_of_utc"]) != r["as_of_utc"]:
+            continue
+        slot = paired_tp.setdefault(
+            (*team_key, r["line"]), {**dict(r), "OVER": None, "UNDER": None}
+        )
+        slot[r["side"]] = r
+
+    bets_by_team: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for (game_id, team_id, _line), pair in paired_tp.items():
+        if not pair["OVER"] or not pair["UNDER"]:
+            continue
+        bets_by_team[(game_id, team_id)].append(pair)
 
     tp_fav_hits = 0
     tp_total = 0
     tp_pushes = 0
-    for p in paired_tp.values():
-        over = p["OVER"]
-        under = p["UNDER"]
-        if over is None or under is None or over["line"] != under["line"]:
-            continue
-        actual = p["home_points"] if p["team_id"] == p["home_team_id"] else p["away_points"]
+    tp_units = 0.0
+    for pairs in bets_by_team.values():
+        bet = _primary_team_points_bet(pairs)
+        actual = (
+            bet["home_points"] if bet["team_id"] == bet["home_team_id"] else bet["away_points"]
+        )
         if actual is None:
             continue
-        if actual == over["line"]:
+        fav_side = "OVER" if _side_prob(bet["OVER"]) >= _side_prob(bet["UNDER"]) else "UNDER"
+        outcome, units = _grade_team_points_bet(
+            float(actual), float(bet["line"]), fav_side, bet[fav_side]["consensus_price"]
+        )
+        tp_units += units
+        if outcome == "push":
             tp_pushes += 1
             continue
-
-        o_prob = over["prob_shin"] or over["prob_multiplicative"] or 0.5
-        u_prob = under["prob_shin"] or under["prob_multiplicative"] or 0.5
-        fav_side = "OVER" if o_prob >= u_prob else "UNDER"
-
-        over_hit = actual > over["line"]
-        if (fav_side == "OVER" and over_hit) or (fav_side == "UNDER" and not over_hit):
+        if outcome == "win":
             tp_fav_hits += 1
         tp_total += 1
 
@@ -518,19 +557,54 @@ def settle_slate(
         team_props_fav_hits=tp_fav_hits,
         team_props_evaluated=tp_total,
         team_props_pushes=tp_pushes,
+        team_props_units=tp_units,
         clv_summary=clv_summary,
     )
 
 
+def is_off_day(conn: sqlite3.Connection, slate_date: str, *, window_days: int = 7) -> bool:
+    """True when ``slate_date`` has no games but the schedule is known around it.
+
+    A date with zero games inside a window that does hold games is a real off day
+    (a December Wednesday, a bye week), so there is nothing to settle. A date whose
+    whole window is empty looks like a missing ingest and stays a failure, so the
+    caller can still point at ``backfill-cfbd``.
+    """
+    on_day = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date = ?", (slate_date,)
+    ).fetchone()["n"]
+    if on_day:
+        return False
+    day = datetime.strptime(slate_date, "%Y-%m-%d")
+    lo = (day - timedelta(days=window_days)).strftime("%Y-%m-%d")
+    hi = (day + timedelta(days=window_days)).strftime("%Y-%m-%d")
+    nearby = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE football_date BETWEEN ? AND ?", (lo, hi)
+    ).fetchone()["n"]
+    return bool(nearby)
+
+
 def completed_slate_dates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    lookback_days: int = 8,
+    since: str | None = None,
 ) -> list[str]:
-    """Eastern slate dates in the lookback that have at least one final score."""
+    """Eastern slate dates with a final score, from ``since`` or the lookback through today.
+
+    Omit ``since`` and the start stays ``lookback_days`` before today (default 8).
+    A later ``settle-recent`` cannot see an outage that has already aged out of
+    that window unless the caller passes the first missed slate.
+    """
     moment = now or datetime.now(FOOTBALL_TZ)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=FOOTBALL_TZ)
     today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
-    start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
+    if since is None:
+        start = (moment.astimezone(FOOTBALL_TZ).date() - timedelta(days=lookback_days)).isoformat()
+    else:
+        start = since
     rows = conn.execute(
         """SELECT DISTINCT football_date FROM games
            WHERE completed = 1 AND football_date IS NOT NULL
@@ -542,10 +616,16 @@ def completed_slate_dates(
 
 
 def settle_completed_slates(
-    conn: sqlite3.Connection, *, now: datetime | None = None, lookback_days: int = 8
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    lookback_days: int = 8,
+    since: str | None = None,
 ) -> list[SlateSettlement]:
     """Settle each recent slate that has a final score. Empty means nothing to settle."""
     return [
         settle_slate(conn, slate)
-        for slate in completed_slate_dates(conn, now=now, lookback_days=lookback_days)
+        for slate in completed_slate_dates(
+            conn, now=now, lookback_days=lookback_days, since=since
+        )
     ]

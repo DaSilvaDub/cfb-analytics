@@ -11,6 +11,7 @@ import pytest
 from cfb_analytics import cli, db
 from cfb_analytics.backtest.settle import (
     _compute_calibration_metrics,
+    is_off_day,
     settle_slate,
 )
 
@@ -227,3 +228,43 @@ def test_settle_cli(settled_db: sqlite3.Connection, capsys: pytest.CaptureFixtur
         assert payload["slate_date"] == "2026-09-12"
         assert payload["ml_fav_total"] == 2
         assert payload["is_actionable"] is False
+
+
+def _patched_cli(conn: sqlite3.Connection):
+    from contextlib import ExitStack
+
+    stack = ExitStack()
+    mock_path = stack.enter_context(patch("cfb_analytics.paths.database_path"))
+    mock_open = stack.enter_context(patch("cfb_analytics.db.open_db"))
+    mock_path.return_value.exists.return_value = True
+    mock_open.return_value.__enter__.return_value = conn
+    mock_open.return_value.__exit__.return_value = False
+    return stack
+
+
+def test_is_off_day_requires_a_known_schedule_around_the_date(
+    settled_db: sqlite3.Connection,
+) -> None:
+    # settled_db holds games on 2026-09-12 only.
+    assert is_off_day(settled_db, "2026-09-09") is True  # empty Wednesday inside a known week
+    assert is_off_day(settled_db, "2026-09-12") is False  # games exist that day
+    # Nothing scheduled anywhere near it looks like a missing ingest, not an off day.
+    assert is_off_day(settled_db, "2026-12-09") is False
+
+
+def test_settle_cli_off_day_is_success(
+    settled_db: sqlite3.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _patched_cli(settled_db):
+        assert cli.main(["settle", "--date", "2026-09-09"]) == 0
+        assert "Nothing to settle" in capsys.readouterr().out
+        assert cli.main(["settle", "--date", "2026-09-09", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["off_day"] is True
+
+
+def test_settle_cli_missing_ingest_still_fails(
+    settled_db: sqlite3.Connection, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with _patched_cli(settled_db):
+        assert cli.main(["settle", "--date", "2026-12-09"]) == 1
+    assert "backfill-cfbd" in capsys.readouterr().err

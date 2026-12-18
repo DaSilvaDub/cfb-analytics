@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from cfb_analytics import config, paths
 from cfb_analytics.errors import CfbAnalyticsError
-from cfb_analytics.utils import FOOTBALL_TZ, football_date, utc_now_iso
+from cfb_analytics.utils import FOOTBALL_TZ, football_date, football_season, utc_now_iso
 
 if TYPE_CHECKING:
     from cfb_analytics.models.team_props import GameTotalsProjection
@@ -170,17 +170,60 @@ def daily_exit_code(report: DailyReport) -> int:
     return 0 if report.ok else 1
 
 
-def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
-    """Stored slate dates from today up to the operating-window horizon."""
+def _football_window(now: datetime | None = None) -> tuple[str, str]:
+    """Eastern today and the last slate date inside the operating window."""
     horizon_days = int(config.settings()["market"].get("max_days_to_kickoff_for_report", 5))
     moment = now or datetime.now(FOOTBALL_TZ)
     today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
     latest = (moment + timedelta(days=horizon_days)).astimezone(FOOTBALL_TZ).date().isoformat()
+    return today, latest
+
+
+def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
+    """Stored slate dates from today up to the operating-window horizon."""
+    today, latest = _football_window(now)
     rows = conn.execute(
         """SELECT DISTINCT football_date FROM games
            WHERE football_date >= ? AND football_date <= ?
            ORDER BY football_date""",
         (today, latest),
+    ).fetchall()
+    return [str(row["football_date"]) for row in rows]
+
+
+def slates_missing_consensus(
+    conn: sqlite3.Connection, *, now: datetime | None = None
+) -> list[str]:
+    """Completed slates with stored pre-kickoff odds and no consensus row.
+
+    The morning build only covers today through the operating window, so a
+    slate whose run died after lines landed never gets a moneyline grade.
+    ``cfbd_historical`` belongs to ``backfill-lines``, which may use a lower
+    book floor than this live build.
+    """
+    from cfb_analytics.ingest.cfbd_lines_historical import SOURCE as historical_source
+
+    moment = now or datetime.now(FOOTBALL_TZ)
+    today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+    rows = conn.execute(
+        """SELECT DISTINCT g.football_date
+           FROM games g
+           WHERE g.completed = 1
+             AND g.football_date IS NOT NULL
+             AND g.football_date < ?
+             AND EXISTS (
+                 SELECT 1 FROM odds_snapshots o
+                 WHERE o.game_id = g.game_id
+                   AND o.captured_utc < g.kickoff_utc
+                   AND o.source != ?
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM market_consensus c
+                 JOIN games s ON s.game_id = c.game_id
+                 WHERE s.football_date = g.football_date
+             )
+           ORDER BY g.football_date""",
+        (today, historical_source),
     ).fetchall()
     return [str(row["football_date"]) for row in rows]
 
@@ -332,30 +375,19 @@ def _run_cfbd_elo(
         report.outcomes.append(SourceOutcome("elo", "failed", str(exc)[:200]))
 
 
-def _schedule_weeks_to_refresh(games: list[dict[str, Any]], today: str) -> set[int]:
-    """Current Eastern week and the next stored week.
+def _schedule_games_to_refresh(
+    games: list[dict[str, Any]], today: str, latest: str
+) -> list[dict[str, Any]]:
+    """Games inside the Eastern window, every season_type.
 
-    Games whose football_date is still ahead of ``today`` are not current.
-    When nothing has started, the earliest stored week is current.
+    Postseason weeks restart at 1, so week 1 is not after regular week 15.
+    The football date is what puts a bowl on the refresh, not the week number.
     """
-    dated = [
+    return [
         game
         for game in games
-        if game.get("week") is not None and game.get("football_date")
+        if game.get("football_date") and today <= str(game["football_date"]) <= latest
     ]
-    weeks = sorted({int(game["week"]) for game in dated})
-    started = [int(game["week"]) for game in dated if str(game["football_date"]) <= today]
-    if started:
-        current = max(started)
-    elif weeks:
-        current = weeks[0]
-    else:
-        return set()
-    later = [week for week in weeks if week > current]
-    selected = {current}
-    if later:
-        selected.add(later[0])
-    return selected
 
 
 def _run_refresh_scores(
@@ -365,10 +397,10 @@ def _run_refresh_scores(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Refresh final scores, and kickoffs for the current and next week.
+    """Refresh final scores, and kickoffs inside the Eastern operating window.
 
-    The schedule used to be written once. Later CFBD kickoff changes, including
-    a startTimeTBD placeholder replaced by a real clock time, never landed.
+    A startTimeTBD placeholder has to be replaced when CFBD publishes a clock
+    time. Postseason weeks restart at 1, so the window is the football date.
     """
     if not config.has_cfbd_key():
         return
@@ -378,20 +410,18 @@ def _run_refresh_scores(
 
         client = CFBDClient()
         raw_games = client.fetch_games(season, refresh=True)
-        moment = now or datetime.now(FOOTBALL_TZ)
-        today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+        today, latest = _football_window(now)
         parsed_games = [parse_game(raw) for raw in raw_games]
         completed_count = 0
         for raw, parsed in zip(raw_games, parsed_games, strict=True):
             if raw.get("completed"):
                 store.upsert_cfbd_game(conn, parsed)
                 completed_count += 1
-        weeks = _schedule_weeks_to_refresh(parsed_games, today)
+        chosen = _schedule_games_to_refresh(parsed_games, today, latest)
         refreshed = 0
-        for parsed in parsed_games:
-            if parsed.get("week") in weeks:
-                store.upsert_cfbd_game(conn, parsed)
-                refreshed += 1
+        for parsed in chosen:
+            store.upsert_cfbd_game(conn, parsed)
+            refreshed += 1
         if completed_count > 0:
             report.outcomes.append(
                 SourceOutcome(
@@ -405,7 +435,7 @@ def _run_refresh_scores(
             SourceOutcome(
                 "schedule",
                 "ok",
-                f"refreshed {refreshed} games in weeks {sorted(weeks)}",
+                f"refreshed {refreshed} games from {today} through {latest}",
                 rows=refreshed,
             )
         )
@@ -935,17 +965,18 @@ def run_daily(
 ) -> DailyReport:
     report = DailyReport(started_utc=utc_now_iso())
     moment = now or datetime.now(FOOTBALL_TZ)
-    year = season or moment.year
+    year = season or football_season(moment)
 
     if bootstrap:
         # Must precede the lines ingest: lines attach to stored games, so
         # an empty store would silently price nothing.
         _bootstrap_if_empty(conn, report, year)
 
-    _run_cfbd_lines(conn, report, year)
     _run_cfbd_rankings(conn, report, year, now=moment)
     _run_cfbd_elo(conn, report, year, now=moment)
     _run_refresh_scores(conn, report, year, now=moment)
+    # Lines join on the stored Eastern date, so a kickoff refresh has to land first.
+    _run_cfbd_lines(conn, report, year)
 
     slates = slates_in_window(conn, now=moment)
     if with_outlier and slates:
@@ -973,15 +1004,18 @@ def run_daily(
     if report.slates and with_weather:
         _run_weather(conn, report, report.slates)
 
-    if report.slates:
+    # Consensus only. Weather, the OVER board, and the slate report stay on the window.
+    market_slates = [*report.slates, *slates_missing_consensus(conn, now=moment)]
+    if market_slates:
         from cfb_analytics.features.build_market import build_market_for_slate
 
-        for slate in report.slates:
+        for slate in market_slates:
             summary = build_market_for_slate(conn, slate)
             report.market_rows += summary.consensus_rows
             report.movement_rows += summary.movement_rows
             report.games += summary.games
 
+    if report.slates:
         _freeze_over_boards(conn, report, report.slates, moment)
         _run_slate_reports(conn, report, report.slates)
 
