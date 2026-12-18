@@ -1,4 +1,4 @@
-"""Ingest CFBD weekly human polls into ``team_polls``."""
+"""Ingest the weekly AP poll into ``team_polls``."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cfb_analytics.errors import SchemaError
+from cfb_analytics.features.ranked_slate import _is_ap_poll
 from cfb_analytics.ingest import store
 from cfb_analytics.ingest.cfbd_fundamentals import _name_key
 from cfb_analytics.sources.cfbd import CFBDClient, parse_rankings
@@ -18,11 +19,15 @@ class RankingsSummary:
     weeks: int
     rows: int
     unresolved: int
+    unresolved_names: tuple[str, ...] = ()
 
     def as_text(self) -> str:
+        unresolved = f"{self.unresolved} names did not resolve"
+        if self.unresolved_names:
+            unresolved += " (" + ", ".join(self.unresolved_names) + ")"
         return (
             f"CFBD rankings wrote {self.rows} poll ranks across {self.weeks} week(s); "
-            f"{self.unresolved} names did not resolve."
+            f"{unresolved}."
         )
 
 
@@ -79,16 +84,21 @@ def ingest_rankings(
     as_of = utc_now_iso()
     resolver = _team_name_index(conn)
     written = 0
-    unresolved = 0
+    unresolved_names: list[str] = []
     weeks: set[int] = set()
     with store.RunRecorder(conn, "backfill-rankings") as run:
         run.record_health("cfbd", "/rankings", ok=True, rows=len(payload))
         batch: list[dict[str, Any]] = []
         for raw in payload:
             for parsed in parse_rankings(raw, as_of_utc=as_of):
+                # The OVER board reads AP only. Other polls are not stored, and
+                # an unresolved name on them must not fail the rankings stage.
+                if not _is_ap_poll(str(parsed["poll"])):
+                    continue
+                name = str(parsed.get("team_name") or "")
                 team_id = resolver.get(_name_key(parsed.pop("team_name")))
                 if team_id is None:
-                    unresolved += 1
+                    unresolved_names.append(name)
                     continue
                 weeks.add(int(parsed["week"]))
                 batch.append({**parsed, "team_id": team_id})
@@ -97,4 +107,9 @@ def ingest_rankings(
     if week is not None and payload and not weeks:
         raise SchemaError(f"CFBD rankings for {year} week {week} resolved zero teams")
     conn.commit()
-    return RankingsSummary(weeks=len(weeks), rows=written, unresolved=unresolved)
+    return RankingsSummary(
+        weeks=len(weeks),
+        rows=written,
+        unresolved=len(unresolved_names),
+        unresolved_names=tuple(unresolved_names),
+    )

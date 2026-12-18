@@ -76,8 +76,10 @@ class SlateReport:
     notes: list[str] = field(default_factory=list)
 
     def counts(self) -> dict[str, int]:
+        from cfb_analytics.features.over_confidence import hold_breakdown
+
         counts = {family: len(self.rows.get(family, [])) for family in ("ML", "SPREAD", "TOTAL")}
-        counts["YARDAGE"] = len(self.yardage)
+        counts["YARDAGE"] = int(hold_breakdown(self.yardage)["playable"])
         return counts
 
 
@@ -203,15 +205,10 @@ def build_slate_report(
         notes.append("no team-production inputs: game-total model column is blank")
     rows = _game_rows(primary, margins=margins, totals=totals)
 
-    try:
-        yardage, source = _yardage(conn, slate_date, min_prob=min_over_prob)
-    except Exception as exc:  # the OVER board has its own inputs; it must not sink the report
-        yardage, source = [], "unavailable"
-        notes.append(f"OVER board unavailable: {str(exc)[:160]}")
-    else:
-        from cfb_analytics.features.over_confidence import format_hold_breakdown, hold_breakdown
+    yardage, source = _yardage(conn, slate_date, min_prob=min_over_prob)
+    from cfb_analytics.features.over_confidence import format_hold_breakdown, hold_breakdown
 
-        notes.append("OVER board " + format_hold_breakdown(hold_breakdown(yardage)))
+    notes.append("OVER board " + format_hold_breakdown(hold_breakdown(yardage)))
 
     return SlateReport(
         slate_date=slate_date,

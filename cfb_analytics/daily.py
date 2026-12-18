@@ -5,8 +5,8 @@ Designed for an unattended cloud runner, which drives three rules:
 1. **Degrade, don't abort.** A source without a credential, or one that has
    expired, is reported and skipped. One dead *optional* source must not cost
    the run the data the other sources would have produced. A failed lines,
-   scores, team-box, Elo, rankings, OVER-board, or slate-report stage,
-   including HTTP 429, fails the run even when another leg succeeded.
+   scores, team-box, Elo, advanced-stats, rankings, OVER-board, or slate-report
+   stage, including HTTP 429, fails the run even when another leg succeeded.
 2. **Say what did not happen.** A silent partial run is worse than a failed
    one, so every skip is named in the summary with the reason and the fix.
 3. **Only ingest slates inside the operating window.** Measured 2026-09-01:
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from cfb_analytics import config, paths
 from cfb_analytics.errors import CfbAnalyticsError
-from cfb_analytics.utils import FOOTBALL_TZ, football_date, utc_now_iso
+from cfb_analytics.utils import FOOTBALL_TZ, football_date, football_season, utc_now_iso
 
 if TYPE_CHECKING:
     from cfb_analytics.models.team_props import GameTotalsProjection
@@ -58,10 +58,14 @@ class ResearchGameTotal:
 # Recorded outcome names. "cfbd" is the lines/odds leg. A failure here fails
 # the run even when another leg succeeded.
 MANDATORY_CFBD_SOURCES = frozenset(
-    {"cfbd", "game_scores", "team_boxes", "elo", "team_advanced"}
+    {"cfbd", "game_scores", "team_boxes", "elo", "advanced", "team_advanced"}
 )
 # These publishes fail the run even when an ingest leg succeeded.
 REQUIRED_PUBLISH_STAGES = frozenset({"rankings", "over_board", "slate_report"})
+# Daniel: unresolved poll names above this count fail the rankings stage.
+# 0 fails the job on any unresolved name, which is what the 51-52 name
+# mornings need. Raise it only if one stray alias should stay green.
+RANKINGS_UNRESOLVED_NAMES_FAIL_ABOVE = 0
 
 
 @dataclass
@@ -87,6 +91,15 @@ class DailyReport:
             if outcome.status == "failed" and outcome.name in required
         ]
 
+    def skipped_required(self) -> list[SourceOutcome]:
+        """Required stages that did not run."""
+        required = MANDATORY_CFBD_SOURCES | REQUIRED_PUBLISH_STAGES
+        return [
+            outcome
+            for outcome in self.outcomes
+            if outcome.status == "skipped" and outcome.name in required
+        ]
+
     @property
     def ok(self) -> bool:
         """False when a required stage failed, or when nothing succeeded.
@@ -96,10 +109,12 @@ class DailyReport:
         key into a red build every morning trains people to ignore the light,
         which costs more than it catches.
 
-        Lines, game scores, team boxes, Elo, rankings, the OVER board, and the
-        slate report are red even when another leg succeeded.
+        Lines, game scores, team boxes, Elo, advanced stats, rankings, the OVER
+        board, and the slate report are red even when another leg succeeded.
         """
         if self.mandatory_failures():
+            return False
+        if self.skipped_required() and any(o.status == "ok" for o in self.outcomes):
             return False
         statuses = {outcome.status for outcome in self.outcomes}
         return "ok" in statuses or "failed" not in statuses
@@ -148,20 +163,67 @@ def daily_exit_code(report: DailyReport) -> int:
     for outcome in report.mandatory_failures():
         detail = " ".join(outcome.detail.split())
         print(f"::error::mandatory CFBD source {outcome.name} failed: {detail}")
+    if not report.ok:
+        for outcome in report.skipped_required():
+            detail = " ".join(outcome.detail.split())
+            print(f"::error::required stage {outcome.name} skipped: {detail}")
     return 0 if report.ok else 1
 
 
-def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
-    """Stored slate dates from today up to the operating-window horizon."""
+def _football_window(now: datetime | None = None) -> tuple[str, str]:
+    """Eastern today and the last slate date inside the operating window."""
     horizon_days = int(config.settings()["market"].get("max_days_to_kickoff_for_report", 5))
     moment = now or datetime.now(FOOTBALL_TZ)
     today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
     latest = (moment + timedelta(days=horizon_days)).astimezone(FOOTBALL_TZ).date().isoformat()
+    return today, latest
+
+
+def slates_in_window(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[str]:
+    """Stored slate dates from today up to the operating-window horizon."""
+    today, latest = _football_window(now)
     rows = conn.execute(
         """SELECT DISTINCT football_date FROM games
            WHERE football_date >= ? AND football_date <= ?
            ORDER BY football_date""",
         (today, latest),
+    ).fetchall()
+    return [str(row["football_date"]) for row in rows]
+
+
+def slates_missing_consensus(
+    conn: sqlite3.Connection, *, now: datetime | None = None
+) -> list[str]:
+    """Completed slates with stored pre-kickoff odds and no consensus row.
+
+    The morning build only covers today through the operating window, so a
+    slate whose run died after lines landed never gets a moneyline grade.
+    ``cfbd_historical`` belongs to ``backfill-lines``, which may use a lower
+    book floor than this live build.
+    """
+    from cfb_analytics.ingest.cfbd_lines_historical import SOURCE as historical_source
+
+    moment = now or datetime.now(FOOTBALL_TZ)
+    today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+    rows = conn.execute(
+        """SELECT DISTINCT g.football_date
+           FROM games g
+           WHERE g.completed = 1
+             AND g.football_date IS NOT NULL
+             AND g.football_date < ?
+             AND EXISTS (
+                 SELECT 1 FROM odds_snapshots o
+                 WHERE o.game_id = g.game_id
+                   AND o.captured_utc < g.kickoff_utc
+                   AND o.source != ?
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM market_consensus c
+                 JOIN games s ON s.game_id = c.game_id
+                 WHERE s.football_date = g.football_date
+             )
+           ORDER BY g.football_date""",
+        (today, historical_source),
     ).fetchall()
     return [str(row["football_date"]) for row in rows]
 
@@ -252,7 +314,7 @@ def _run_cfbd_rankings(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Pull the current week's AP/Coaches poll. Skip cleanly without a CFBD key."""
+    """Pull the current week's AP poll. Skip cleanly without a CFBD key."""
     if not config.has_cfbd_key():
         report.outcomes.append(
             SourceOutcome("rankings", "skipped", f"no {config.CFBD_ENV_VAR} configured")
@@ -271,14 +333,18 @@ def _run_cfbd_rankings(
         from cfb_analytics.sources.cfbd import CFBDClient
 
         summary = ingest_rankings(conn, CFBDClient(), season, week=week)
+        names = tuple(summary.unresolved_names)
+        detail = (
+            f"{summary.rows} poll ranks, {summary.weeks} week(s), "
+            f"{summary.unresolved} unresolved names"
+        )
+        if names:
+            detail += ": " + ", ".join(names)
+        status = (
+            "failed" if summary.unresolved > RANKINGS_UNRESOLVED_NAMES_FAIL_ABOVE else "ok"
+        )
         report.outcomes.append(
-            SourceOutcome(
-                "rankings",
-                "ok",
-                f"{summary.rows} poll ranks, {summary.weeks} week(s), "
-                f"{summary.unresolved} unresolved names",
-                rows=summary.rows,
-            )
+            SourceOutcome("rankings", status, detail, rows=summary.rows)
         )
     except CfbAnalyticsError as exc:
         report.outcomes.append(SourceOutcome("rankings", "failed", str(exc)[:200]))
@@ -309,30 +375,19 @@ def _run_cfbd_elo(
         report.outcomes.append(SourceOutcome("elo", "failed", str(exc)[:200]))
 
 
-def _schedule_weeks_to_refresh(games: list[dict[str, Any]], today: str) -> set[int]:
-    """Current Eastern week and the next stored week.
+def _schedule_games_to_refresh(
+    games: list[dict[str, Any]], today: str, latest: str
+) -> list[dict[str, Any]]:
+    """Games inside the Eastern window, every season_type.
 
-    Games whose football_date is still ahead of ``today`` are not current.
-    When nothing has started, the earliest stored week is current.
+    Postseason weeks restart at 1, so week 1 is not after regular week 15.
+    The football date is what puts a bowl on the refresh, not the week number.
     """
-    dated = [
+    return [
         game
         for game in games
-        if game.get("week") is not None and game.get("football_date")
+        if game.get("football_date") and today <= str(game["football_date"]) <= latest
     ]
-    weeks = sorted({int(game["week"]) for game in dated})
-    started = [int(game["week"]) for game in dated if str(game["football_date"]) <= today]
-    if started:
-        current = max(started)
-    elif weeks:
-        current = weeks[0]
-    else:
-        return set()
-    later = [week for week in weeks if week > current]
-    selected = {current}
-    if later:
-        selected.add(later[0])
-    return selected
 
 
 def _run_refresh_scores(
@@ -342,10 +397,10 @@ def _run_refresh_scores(
     *,
     now: datetime | None = None,
 ) -> None:
-    """Refresh final scores, and kickoffs for the current and next week.
+    """Refresh final scores, and kickoffs inside the Eastern operating window.
 
-    The schedule used to be written once. Later CFBD kickoff changes, including
-    a startTimeTBD placeholder replaced by a real clock time, never landed.
+    A startTimeTBD placeholder has to be replaced when CFBD publishes a clock
+    time. Postseason weeks restart at 1, so the window is the football date.
     """
     if not config.has_cfbd_key():
         return
@@ -355,20 +410,18 @@ def _run_refresh_scores(
 
         client = CFBDClient()
         raw_games = client.fetch_games(season, refresh=True)
-        moment = now or datetime.now(FOOTBALL_TZ)
-        today = football_date(moment.astimezone(FOOTBALL_TZ).isoformat())
+        today, latest = _football_window(now)
         parsed_games = [parse_game(raw) for raw in raw_games]
         completed_count = 0
         for raw, parsed in zip(raw_games, parsed_games, strict=True):
             if raw.get("completed"):
                 store.upsert_cfbd_game(conn, parsed)
                 completed_count += 1
-        weeks = _schedule_weeks_to_refresh(parsed_games, today)
+        chosen = _schedule_games_to_refresh(parsed_games, today, latest)
         refreshed = 0
-        for parsed in parsed_games:
-            if parsed.get("week") in weeks:
-                store.upsert_cfbd_game(conn, parsed)
-                refreshed += 1
+        for parsed in chosen:
+            store.upsert_cfbd_game(conn, parsed)
+            refreshed += 1
         if completed_count > 0:
             report.outcomes.append(
                 SourceOutcome(
@@ -382,12 +435,14 @@ def _run_refresh_scores(
             SourceOutcome(
                 "schedule",
                 "ok",
-                f"refreshed {refreshed} games in weeks {sorted(weeks)}",
+                f"refreshed {refreshed} games from {today} through {latest}",
                 rows=refreshed,
             )
         )
     except CfbAnalyticsError as exc:
-        report.outcomes.append(SourceOutcome("game_scores", "failed", str(exc)[:200]))
+        detail = str(exc)[:200]
+        report.outcomes.append(SourceOutcome("game_scores", "failed", detail))
+        report.outcomes.append(SourceOutcome("schedule", "failed", detail))
 
 
 def _run_outlier(
@@ -437,6 +492,87 @@ def _run_outlier(
         )
     except CfbAnalyticsError as exc:
         report.outcomes.append(SourceOutcome("outlier", "failed", str(exc)[:200]))
+
+
+def _run_outlier_feeds(
+    conn: sqlite3.Connection,
+    report: DailyReport,
+    slates: list[str],
+    *,
+    client: Any = None,
+) -> None:
+    """Record Popular, EV+, Arbitrage, insights and matchup beside each slate report.
+
+    Shadow only: the file is written under ``data/reports/<slate>/`` and nothing reads it
+    back into a model, the OVER board or the gate. The stage is not a required publish stage,
+    so a feed outage, an expired session or a resolution gap can never fail the run.
+    """
+    from cfb_analytics.errors import AuthRequiredError
+
+    try:
+        from cfb_analytics.ingest import outlier_feeds
+        from cfb_analytics.sources.outlier import OutlierClient
+
+        feed_client = client if client is not None else OutlierClient()
+        events = feed_client.fetch_schedule()
+        per_slate = {
+            slate: outlier_feeds.resolve_slate_game_ids(conn, events, slate) for slate in slates
+        }
+        event_ids = sorted(
+            {event_id for resolved, _ in per_slate.values() for event_id in resolved}
+        )
+        capture = outlier_feeds.fetch_outlier_feeds(feed_client, event_ids)
+        for slate, (resolved, unresolved) in per_slate.items():
+            shadow = outlier_feeds.build_slate_shadow(
+                capture, resolved, slate_date=slate, unresolved_events=unresolved
+            )
+            out_dir = paths.report_dir(slate)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(shadow, indent=2) + "\n"
+            (out_dir / f"{slate}-outlier-feeds.json").write_text(text, encoding="utf-8")
+            outlier_feeds.write_history_snapshot(out_dir, shadow, text)
+        feeds = " ".join(f"{r.feed}={r.status}" for r in capture.receipts)
+        report.outcomes.append(
+            SourceOutcome(
+                "outlier_feeds",
+                "ok",
+                f"{len(event_ids)} game(s) across {len(slates)} slate(s), shadow only: {feeds}",
+                rows=len(event_ids),
+            )
+        )
+    except AuthRequiredError:
+        report.outcomes.append(
+            SourceOutcome("outlier_feeds", "skipped", "Outlier session expired or missing")
+        )
+    except (CfbAnalyticsError, sqlite3.Error, OSError) as exc:
+        report.outcomes.append(SourceOutcome("outlier_feeds", "failed", str(exc)[:200]))
+
+
+def run_outlier_feeds_only(
+    conn: sqlite3.Connection,
+    *,
+    now: datetime | None = None,
+    client: Any = None,
+) -> DailyReport:
+    """Run just the ``outlier_feeds`` stage for the stored slates in the operating window.
+
+    This is what a local scheduled task runs. CI never has a fresh Outlier session (the
+    token lives 24h and refreshing it needs an email code), so shadow history only accrues
+    from a local run. It reads the games already stored by ``daily`` and never ingests.
+    """
+    moment = now or datetime.now(FOOTBALL_TZ)
+    report = DailyReport(started_utc=utc_now_iso())
+    slates = slates_in_window(conn, now=moment)
+    report.slates = slates
+    if not slates:
+        report.outcomes.append(
+            SourceOutcome(
+                "outlier_feeds", "skipped", "no stored slates inside the operating window"
+            )
+        )
+        return report
+    _run_outlier_feeds(conn, report, slates, client=client)
+    return report
 
 
 def _run_weather(conn: sqlite3.Connection, report: DailyReport, slates: list[str]) -> None:
@@ -748,6 +884,38 @@ def _run_research_game_totals(
         report.outcomes.append(SourceOutcome("game_totals", "failed", str(exc)[:200]))
 
 
+def _run_cfbd_advanced(
+    conn: sqlite3.Connection,
+    report: DailyReport,
+    season: int,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Weekly CFBD advanced stats for the current season.
+
+    Same shape as the Elo leg: one current-season backfill, skipped without a
+    CFBD key. The zero-row guard below still fails the job when this season
+    has no ``team_season_advanced`` rows after the fetch.
+    """
+    if not config.has_cfbd_key():
+        report.outcomes.append(
+            SourceOutcome("advanced", "skipped", f"no {config.CFBD_ENV_VAR} configured")
+        )
+        return
+    try:
+        from cfb_analytics.ingest.cfbd_fundamentals import backfill_advanced
+        from cfb_analytics.sources.cfbd import CFBDClient
+
+        summary = backfill_advanced(
+            conn, CFBDClient(), start_year=season, end_year=season, now=now
+        )
+        report.outcomes.append(
+            SourceOutcome("advanced", "ok", summary.as_text(), rows=summary.advanced)
+        )
+    except CfbAnalyticsError as exc:
+        report.outcomes.append(SourceOutcome("advanced", "failed", str(exc)[:200]))
+
+
 def _run_team_advanced_guard(
     conn: sqlite3.Connection, report: DailyReport, season: int
 ) -> None:
@@ -797,21 +965,23 @@ def run_daily(
 ) -> DailyReport:
     report = DailyReport(started_utc=utc_now_iso())
     moment = now or datetime.now(FOOTBALL_TZ)
-    year = season or moment.year
+    year = season or football_season(moment)
 
     if bootstrap:
         # Must precede the lines ingest: lines attach to stored games, so
         # an empty store would silently price nothing.
         _bootstrap_if_empty(conn, report, year)
 
-    _run_cfbd_lines(conn, report, year)
     _run_cfbd_rankings(conn, report, year, now=moment)
     _run_cfbd_elo(conn, report, year, now=moment)
     _run_refresh_scores(conn, report, year, now=moment)
+    # Lines join on the stored Eastern date, so a kickoff refresh has to land first.
+    _run_cfbd_lines(conn, report, year)
 
     slates = slates_in_window(conn, now=moment)
     if with_outlier and slates:
         _run_outlier(conn, report, slates, with_props=with_props)
+        _run_outlier_feeds(conn, report, slates)
     elif with_outlier:
         report.outcomes.append(
             SourceOutcome("outlier", "skipped", "no stored slates inside the operating window")
@@ -821,6 +991,7 @@ def run_daily(
         _run_player_passing(conn, report, year)
 
     _run_team_boxes(conn, report, year)
+    _run_cfbd_advanced(conn, report, year, now=moment)
     _run_team_advanced_guard(conn, report, year)
 
     if with_internal_ratings:
@@ -833,15 +1004,18 @@ def run_daily(
     if report.slates and with_weather:
         _run_weather(conn, report, report.slates)
 
-    if report.slates:
+    # Consensus only. Weather, the OVER board, and the slate report stay on the window.
+    market_slates = [*report.slates, *slates_missing_consensus(conn, now=moment)]
+    if market_slates:
         from cfb_analytics.features.build_market import build_market_for_slate
 
-        for slate in report.slates:
+        for slate in market_slates:
             summary = build_market_for_slate(conn, slate)
             report.market_rows += summary.consensus_rows
             report.movement_rows += summary.movement_rows
             report.games += summary.games
 
+    if report.slates:
         _freeze_over_boards(conn, report, report.slates, moment)
         _run_slate_reports(conn, report, report.slates)
 
