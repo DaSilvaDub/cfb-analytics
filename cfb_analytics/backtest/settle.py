@@ -17,7 +17,7 @@ from typing import Any
 
 from cfb_analytics import config
 from cfb_analytics.features.current_market import primary_lines
-from cfb_analytics.utils import FOOTBALL_TZ, football_date, utc_now_iso
+from cfb_analytics.utils import FOOTBALL_TZ, american_to_decimal, football_date, utc_now_iso
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,7 @@ class SlateSettlement:
     team_props_fav_hits: int = 0
     team_props_evaluated: int = 0
     team_props_pushes: int = 0
+    team_props_units: float = 0.0
     clv_summary: LineMoveSummary | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -158,7 +159,8 @@ class SlateSettlement:
                     f"({tp_pct:.1f}%)"
                 )
             if self.team_props_pushes:
-                lines.append(f"  Pushes: {self.team_props_pushes}")
+                lines.append(f"  Pushes: {self.team_props_pushes} (refund, 0 units)")
+            lines.append(f"  Units: {self.team_props_units:+.2f}")
 
         if self.clv_summary is not None and (
             self.clv_summary.spread_moves_tracked > 0 or self.clv_summary.totals_moves_tracked > 0
@@ -210,6 +212,36 @@ def _compute_calibration_metrics(
             ece += (bin_size / n) * abs(acc - conf)
 
     return brier, ece, log_loss
+
+
+def _side_prob(row: dict[str, Any]) -> float:
+    return float(row["prob_shin"] or row["prob_multiplicative"] or 0.5)
+
+
+def _primary_team_points_bet(pairs: list[dict[str, Any]]) -> dict[str, Any]:
+    """One line per team: widest book coverage, then the price nearest even."""
+
+    def rank(pair: dict[str, Any]) -> tuple[int, float, float]:
+        over, under = pair["OVER"], pair["UNDER"]
+        coverage = min(int(over["n_books"] or 0), int(under["n_books"] or 0))
+        balance = -min(abs(_side_prob(over) - 0.5), abs(_side_prob(under) - 0.5))
+        hold_raw = over["hold"] if over["hold"] is not None else under["hold"]
+        return (coverage, balance, -float(hold_raw or 0.0))
+
+    return max(pairs, key=rank)
+
+
+def _grade_team_points_bet(
+    actual: float, line: float, side: str, price: Any
+) -> tuple[str, float]:
+    """Grade one team-points bet against its own line. An exact landing refunds the stake."""
+    if actual == line:
+        return "push", 0.0
+    won = actual > line if side == "OVER" else actual < line
+    if not won:
+        return "loss", -1.0
+    decimal = american_to_decimal(price)
+    return "win", 0.0 if decimal is None else decimal - 1.0
 
 
 def _is_newer_capture(candidate: str | None, kept: str | None) -> bool:
@@ -427,7 +459,8 @@ def settle_slate(
     # 3. Team Props Evaluation
     tp_query = """
         SELECT tp.game_id, tp.team_id, tp.line, tp.side, tp.as_of_utc,
-               tp.prob_shin, tp.prob_multiplicative,
+               tp.prob_shin, tp.prob_multiplicative, tp.n_books,
+               tp.consensus_price, tp.hold,
                g.home_team_id, g.home_points, g.away_points
         FROM team_prop_consensus tp
         JOIN games g ON g.game_id = tp.game_id
@@ -435,47 +468,44 @@ def settle_slate(
           AND tp.as_of_utc < g.kickoff_utc
         ORDER BY tp.game_id, tp.team_id, tp.as_of_utc DESC
     """
-    paired_tp: dict[tuple[str, str], dict[str, Any]] = {}
+    # Rank lines within the newest pre-kickoff capture only.
+    paired_tp: dict[tuple[str, str, float], dict[str, Any]] = {}
+    latest_tp: dict[tuple[str, str], str] = {}
     for r in conn.execute(tp_query, (slate_date,)):
-        key = (r["game_id"], r["team_id"])
-        slot = paired_tp.get(key)
-        if slot is None:
-            slot = {
-                "team_id": r["team_id"],
-                "home_team_id": r["home_team_id"],
-                "home_points": r["home_points"],
-                "away_points": r["away_points"],
-                "OVER": None,
-                "UNDER": None,
-            }
-            paired_tp[key] = slot
-        side = r["side"]
-        existing = slot[side]
-        kept = None if existing is None else existing["as_of_utc"]
-        if _is_newer_capture(r["as_of_utc"], kept):
-            slot[side] = r
+        team_key = (r["game_id"], r["team_id"])
+        if latest_tp.setdefault(team_key, r["as_of_utc"]) != r["as_of_utc"]:
+            continue
+        slot = paired_tp.setdefault(
+            (*team_key, r["line"]), {**dict(r), "OVER": None, "UNDER": None}
+        )
+        slot[r["side"]] = r
+
+    bets_by_team: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for (game_id, team_id, _line), pair in paired_tp.items():
+        if not pair["OVER"] or not pair["UNDER"]:
+            continue
+        bets_by_team[(game_id, team_id)].append(pair)
 
     tp_fav_hits = 0
     tp_total = 0
     tp_pushes = 0
-    for p in paired_tp.values():
-        over = p["OVER"]
-        under = p["UNDER"]
-        if over is None or under is None or over["line"] != under["line"]:
-            continue
-        actual = p["home_points"] if p["team_id"] == p["home_team_id"] else p["away_points"]
+    tp_units = 0.0
+    for pairs in bets_by_team.values():
+        bet = _primary_team_points_bet(pairs)
+        actual = (
+            bet["home_points"] if bet["team_id"] == bet["home_team_id"] else bet["away_points"]
+        )
         if actual is None:
             continue
-        if actual == over["line"]:
+        fav_side = "OVER" if _side_prob(bet["OVER"]) >= _side_prob(bet["UNDER"]) else "UNDER"
+        outcome, units = _grade_team_points_bet(
+            float(actual), float(bet["line"]), fav_side, bet[fav_side]["consensus_price"]
+        )
+        tp_units += units
+        if outcome == "push":
             tp_pushes += 1
             continue
-
-        o_prob = over["prob_shin"] or over["prob_multiplicative"] or 0.5
-        u_prob = under["prob_shin"] or under["prob_multiplicative"] or 0.5
-        fav_side = "OVER" if o_prob >= u_prob else "UNDER"
-
-        over_hit = actual > over["line"]
-        if (fav_side == "OVER" and over_hit) or (fav_side == "UNDER" and not over_hit):
+        if outcome == "win":
             tp_fav_hits += 1
         tp_total += 1
 
@@ -527,6 +557,7 @@ def settle_slate(
         team_props_fav_hits=tp_fav_hits,
         team_props_evaluated=tp_total,
         team_props_pushes=tp_pushes,
+        team_props_units=tp_units,
         clv_summary=clv_summary,
     )
 
