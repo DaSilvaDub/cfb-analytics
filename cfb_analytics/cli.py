@@ -827,9 +827,9 @@ def _cmd_board(args: argparse.Namespace) -> int:
 
 def _print_reasoning_cards(
     date: str,
-    rows: list,
-    cards: dict | None = None,
-    verdicts: dict | None = None,
+    rows: list[Any],
+    cards: dict[str, Any] | None = None,
+    verdicts: dict[str, Any] | None = None,
 ) -> None:
     """Print reasoning cards for each moneyline board entry."""
     from cfb_analytics.reporting.terminal import render_reasoning_card
@@ -999,7 +999,7 @@ def _cmd_mispriced(args: argparse.Namespace) -> int:
 
 def _cmd_settle(args: argparse.Namespace) -> int:
     """Settle pre-game market consensus against actual game scores."""
-    from cfb_analytics.backtest.settle import settle_slate
+    from cfb_analytics.backtest.settle import is_off_day, settle_slate
 
     paths.ensure_dirs()
     if not paths.database_path().exists():
@@ -1011,6 +1011,13 @@ def _cmd_settle(args: argparse.Namespace) -> int:
             "SELECT COUNT(*) AS n FROM games WHERE football_date = ? AND completed = 1",
             (args.date,),
         ).fetchone()["n"]
+
+        if scored_games == 0 and is_off_day(conn, args.date):
+            if getattr(args, "json", False):
+                print(json.dumps({"slate_date": args.date, "off_day": True, "games_completed": 0}))
+            else:
+                print(f"No games were scheduled for {args.date} (off day). Nothing to settle.")
+            return 0
 
         if scored_games == 0:
             year = args.date[:4]
@@ -1550,6 +1557,27 @@ def _cmd_daily(args: argparse.Namespace) -> int:
     return daily_exit_code(report)
 
 
+def _cmd_capture_outlier_feeds(args: argparse.Namespace) -> int:
+    """Record the Outlier feeds for the stored slates; built for a local scheduled task.
+
+    Quiet (exit 0) when the session has expired or there is nothing to capture, loud
+    (exit 1) when the capture itself failed.
+    """
+    from cfb_analytics.daily import run_outlier_feeds_only
+
+    paths.ensure_dirs()
+    with db.open_db() as conn:
+        report = run_outlier_feeds_only(conn)
+    outcome = report.outcomes[-1]
+    print(f"outlier_feeds: {outcome.status} - {outcome.detail}")
+    if outcome.status == "skipped":
+        print(
+            "Nothing captured. If the session expired, refresh it in the outlier project "
+            "(the token lives 24h), then run this again."
+        )
+    return 1 if outcome.status == "failed" else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cfb-analytics", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1802,7 +1830,7 @@ def build_parser() -> argparse.ArgumentParser:
     mispriced.set_defaults(func=_cmd_mispriced)
 
     rankings = sub.add_parser(
-        "backfill-rankings", help="ingest CFBD weekly human polls (AP, Coaches, CFP)"
+        "backfill-rankings", help="ingest the weekly AP poll from CFBD rankings"
     )
     rankings.add_argument("--year", type=int, required=True, help="season year")
     rankings.add_argument("--week", type=int, default=None, help="poll week (default: all weeks)")
@@ -1965,6 +1993,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="do not auto-load this season's schedule when the store is empty",
     )
     daily.set_defaults(func=_cmd_daily)
+
+    capture = sub.add_parser(
+        "capture-outlier-feeds",
+        help="record Popular, EV+, Arbitrage, insights and matchup (shadow only)",
+    )
+    capture.set_defaults(func=_cmd_capture_outlier_feeds)
 
     return parser
 

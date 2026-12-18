@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import urllib.error
 
@@ -210,6 +211,24 @@ class TestLiveMode:
         assert len(attempts) == 3
         assert len(sleeps) == 2
         assert all(0 <= delay <= 8.0 for delay in sleeps)
+
+    def test_429_error_includes_the_response_body_truncated(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CFB_HTTP_MODE", "live")
+        client = _client(tmp_path, max_retries=1)
+        phrase = "Monthly call quota exceeded"
+        body = f'{{"message":"{phrase}"}} {"x" * 400}TAILMARKER'.encode()
+
+        def limited(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 429, "rate", {}, io.BytesIO(body))
+
+        monkeypatch.setattr("urllib.request.urlopen", limited)
+        with pytest.raises(SourceError) as excinfo:
+            client.get_json("https://x/y")
+        message = str(excinfo.value)
+        assert "HTTP 429" in message
+        assert phrase in message
+        assert "TAILMARKER" not in message
+        assert len(message) < len(body)
 
     def test_retry_after_http_date_is_seconds_from_now(self):
         from datetime import UTC, datetime, timedelta

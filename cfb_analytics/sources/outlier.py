@@ -18,6 +18,7 @@ Two structural facts about this feed, both verified against the live API on
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
@@ -54,6 +55,72 @@ TEAM_PROP_TO_MARKET = {
     "RUSHING_YARDS": "team_rushing_yards",
 }
 TEAM_PROP_SIDES = frozenset({"OVER", "UNDER"})
+
+# Opportunity feeds. Verified live against NCAAFB 2026-11-29: no league in the EV+ or
+# Arbitrage path, and the server ignores any league parameter, so both are filtered here.
+POPULAR_BETS_PATH = "/sportsdata/leagues/{league}/popularBets"
+POSITIVE_EV_PATH = "/sportsdata/marketOpportunities/positiveEV"
+ARBITRAGE_PATH = "/sportsdata/marketOpportunities/arbitrage"
+EVENT_INSIGHTS_PATH = "/sportsdata/events/{event_id}/insights"
+EVENT_MATCHUP_PATH = "/sportsdata/events/{event_id}/matchup"
+# ``calculatedEV`` keys. An unknown ``devigMethod`` answers HTTP 502, which the HTTP layer
+# retries and which reads as an unknown league, so it is rejected before any request.
+DEVIG_METHODS = frozenset(
+    {"MULTIPLICATIVE", "ADDITIVE", "POWER", "SHIN", "PROBIT", "WORSTCASE", "AVERAGE"}
+)
+
+
+def _filter_opportunities_by_league(payload: dict[str, Any], league: str | None) -> dict[str, Any]:
+    """Keep only ``opportunities`` rows for ``league``; a copy, never mutating ``payload``."""
+    if league is None:
+        return payload
+    token = league.strip().upper()
+    kept = [
+        row
+        for row in payload.get("opportunities") or []
+        if isinstance(row, dict) and str(row.get("leagueId") or "").upper() == token
+    ]
+    return {**payload, "opportunities": kept}
+
+
+def _positive_ev_query(
+    req_books: Sequence[str] | None,
+    weights: Sequence[float] | None,
+    min_books: int | None,
+    devig_method: str | None,
+) -> str:
+    """Validate positiveEV params and encode them; raises ValueError before any request.
+
+    The server answers 400 for weights without reqBooks, a count mismatch or a zero weight,
+    and 502 for an unknown devigMethod, so all of that is checked here.
+    """
+    parts: list[str] = []
+    books: list[str] = []
+    if req_books is not None:
+        books = [str(book).strip().upper() for book in req_books]
+        if not books or not all(books):
+            raise ValueError("req_books must be a non-empty sequence of non-blank book ids")
+        parts.append("reqBooks=" + quote(",".join(books), safe=","))
+    if weights is not None:
+        if not books:
+            raise ValueError("weights requires req_books (the server answers 400 otherwise)")
+        if len(weights) != len(books):
+            raise ValueError("weights must have exactly one entry per req_books entry")
+        if any(weight <= 0 for weight in weights):
+            raise ValueError("weights must all be positive (the server rejects 0)")
+        parts.append("weights=" + quote(",".join(f"{weight:g}" for weight in weights), safe=","))
+    if min_books is not None:
+        if min_books < 1:
+            raise ValueError("min_books must be at least 1")
+        parts.append(f"minBooks={int(min_books)}")
+    if devig_method is not None:
+        method = devig_method.strip().upper()
+        if method not in DEVIG_METHODS:
+            raise ValueError(
+                f"devig_method must be one of {sorted(DEVIG_METHODS)}, got {devig_method!r}"
+            )
+        parts.append(f"devigMethod={method}")
+    return "&".join(parts)
 
 
 @dataclass(frozen=True)
@@ -203,6 +270,51 @@ class OutlierClient:
         )
         players = payload.get("players")
         return [p for p in players if isinstance(p, dict)] if isinstance(players, list) else []
+
+    def fetch_popular_bets(self, league: str | None = None) -> dict[str, Any]:
+        """The Popular tab, unchanged: ``{"etag", "content": {"bets": [...]}}``."""
+        token = quote((league or self.league).strip().upper())
+        payload: dict[str, Any] = self.http.get_json(
+            self._url(POPULAR_BETS_PATH.format(league=token))
+        )
+        return payload
+
+    def fetch_positive_ev(
+        self,
+        *,
+        req_books: Sequence[str] | None = None,
+        weights: Sequence[float] | None = None,
+        min_books: int | None = None,
+        devig_method: str | None = None,
+        league: str | None = LEAGUE_TOKEN,
+    ) -> dict[str, Any]:
+        """The EV+ tab, filtered to ``league`` after the fetch (``None`` keeps every league).
+
+        Without ``devig_method`` every row carries all seven methods, including non-positive EV.
+        """
+        query = _positive_ev_query(req_books, weights, min_books, devig_method)
+        payload = self.http.get_json(self._url(POSITIVE_EV_PATH + (f"?{query}" if query else "")))
+        return _filter_opportunities_by_league(payload, league)
+
+    def fetch_arbitrage(self, league: str | None = LEAGUE_TOKEN) -> dict[str, Any]:
+        """The Arbitrage tab, filtered to ``league`` after the fetch (``None`` keeps all)."""
+        payload = self.http.get_json(self._url(ARBITRAGE_PATH))
+        return _filter_opportunities_by_league(payload, league)
+
+    def fetch_event_insights(self, event_id: str) -> list[dict[str, Any]]:
+        """Curated trend rows for one event (one page; ~270 rows on a full NFL slate)."""
+        payload = self.http.get_json(
+            self._url(EVENT_INSIGHTS_PATH.format(event_id=quote(str(event_id))))
+        )
+        rows = payload.get("insights")
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    def fetch_event_matchup(self, event_id: str) -> dict[str, Any]:
+        """Season-stat comparison for one event, unchanged."""
+        payload: dict[str, Any] = self.http.get_json(
+            self._url(EVENT_MATCHUP_PATH.format(event_id=quote(str(event_id))))
+        )
+        return payload
 
 
 FULL_GAME_GROUPS = frozenset({"GAMELINES", "GAME"})

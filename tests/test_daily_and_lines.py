@@ -114,11 +114,12 @@ def seeded(conn):
     store.upsert_team(conn, {"team_id": "h", "school": "Tulsa", "alias": "TLSA", "market": "Tulsa"})
     store.upsert_team(
         conn, {"team_id": "a", "school": "Oklahoma State", "alias": "OKST", "market": "Okla St"})
-    store.upsert_game(conn, {
-        "game_id": "g1", "season": 2026, "kickoff_utc": "2026-09-05T23:30:00+00:00",
-        "football_date": "2026-09-05", "day_of_week": 5,
+    store.upsert_cfbd_game(conn, {
+        "game_id": "g1", "season": 2026, "week": 2, "season_type": "regular",
+        "kickoff_utc": "2026-09-05T23:30:00+00:00",
+        "football_date": "2026-09-05",
         "home_team_id": "h", "away_team_id": "a",
-        "venue_name": None, "network": None, "status": "pregame",
+        "status": "pregame",
     })
     return conn
 
@@ -180,6 +181,50 @@ class TestIngestLines:
         assert ("2026-09-05", "TULSA", "OKLAHOMA STATE") in index
         assert ("2026-09-05", "TLSA", "OKST") in index
 
+    def test_game_index_keeps_the_cfbd_id_when_a_later_row_shares_the_key(self, conn):
+        store.upsert_team(
+            conn, {"team_id": "cfbd:202", "school": "Tulsa", "alias": "TLSA", "market": "Tulsa"}
+        )
+        store.upsert_team(
+            conn,
+            {
+                "team_id": "cfbd:197",
+                "school": "Oklahoma State",
+                "alias": "OKST",
+                "market": "Oklahoma State",
+            },
+        )
+        store.upsert_cfbd_game(
+            conn,
+            {
+                "game_id": "cfbd:401",
+                "season": 2026,
+                "week": 2,
+                "kickoff_utc": "2026-09-05T23:30:00+00:00",
+                "football_date": "2026-09-05",
+                "home_team_id": "cfbd:202",
+                "away_team_id": "cfbd:197",
+                "status": "scheduled",
+            },
+        )
+        store.upsert_game(
+            conn,
+            {
+                "game_id": "outlier-dup",
+                "season": 2026,
+                "kickoff_utc": "2026-09-05T23:30:00+00:00",
+                "football_date": "2026-09-05",
+                "day_of_week": 5,
+                "home_team_id": "cfbd:202",
+                "away_team_id": "cfbd:197",
+                "venue_name": None,
+                "network": None,
+                "status": "pregame",
+            },
+        )
+        index = build_game_index(conn)
+        assert index[("2026-09-05", "TULSA", "OKLAHOMA STATE")] == "cfbd:401"
+
 
 class TestSlateWindow:
     def test_selects_only_slates_inside_the_operating_window(self, seeded):
@@ -220,8 +265,8 @@ class TestDailyDegradation:
         assert outlier.status == "skipped"
         assert "24h" in outlier.detail
 
-    def test_all_sources_skipped_still_reports_ok(self, seeded, monkeypatch):
-        """A known-missing credential must not turn into a red build daily."""
+    def test_skipped_required_stages_beside_a_publish_are_not_green(self, seeded, monkeypatch):
+        """Lines, rankings, Elo, and team boxes skipped beside a successful publish are red."""
         store.insert_team_advanced(seeded, [{
             "season": 2026, "week": 1, "team_id": "h", "side": "off",
             "as_of_utc": "2026-09-01T00:00:00+00:00",
@@ -230,7 +275,10 @@ class TestDailyDegradation:
         monkeypatch.setattr(daily.config, "has_cfbd_key", lambda: False)
         report = daily.run_daily(
             seeded, with_outlier=False, now=datetime(2026, 9, 4, 12, tzinfo=FOOTBALL_TZ))
-        assert report.ok is True
+        skipped = {outcome.name for outcome in report.skipped_required()}
+        assert {"cfbd", "rankings", "elo", "team_boxes"} <= skipped
+        assert any(outcome.status == "ok" for outcome in report.outcomes)
+        assert report.ok is False
 
     def test_summary_names_every_source_and_its_state(self, seeded, monkeypatch):
         monkeypatch.setattr(daily.config, "has_cfbd_key", lambda: False)
