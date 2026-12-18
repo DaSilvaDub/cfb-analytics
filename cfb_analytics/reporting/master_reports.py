@@ -389,9 +389,8 @@ def _evaluate_filter_d_sensitivity(game: Mapping[str, Any], ev: Mapping[str, Any
         near_key = any(abs(abs(ln) - k) <= 0.5 for k in (3.0, 7.0, 10.0, 14.0))
         if near_key and float(margin_iqr) > 28.0 and edge_p < 0.03:
             issues.append(f"D: key-number spread dispersion high (IQR {float(margin_iqr):.1f})")
-    elif mkt == "TOTAL":
-        if float(total_iqr) > 30.0 and edge_p < 0.04:
-            issues.append(f"D: total dispersion high (IQR {float(total_iqr):.1f})")
+    elif mkt == "TOTAL" and float(total_iqr) > 30.0 and edge_p < 0.04:
+        issues.append(f"D: total dispersion high (IQR {float(total_iqr):.1f})")
     return issues
 
 
