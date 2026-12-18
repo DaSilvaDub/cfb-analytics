@@ -20,4 +20,9 @@ rows = cur.execute("""
 """).fetchall()
 
 for r in rows:
-    print(f"{r['football_date']} | {r['away_name']} @ {r['home_name']} ({r['city']}, {r['state']}) | Temp: {r['temp_c']}C | Wind: {r['wind_kph']} kph (gusts {r['wind_gust_kph']} kph) | Precip: {r['precip_mm']} mm, Prob: {r['precip_prob']}%")
+    print(
+        f"{r['football_date']} | {r['away_name']} @ {r['home_name']} "
+        f"({r['city']}, {r['state']}) | Temp: {r['temp_c']}C | Wind: "
+        f"{r['wind_kph']} kph (gusts {r['wind_gust_kph']} kph) | Precip: "
+        f"{r['precip_mm']} mm, Prob: {r['precip_prob']}%"
+    )

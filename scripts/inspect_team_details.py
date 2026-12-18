@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = REPO_ROOT / "data" / "cfb.sqlite3"
 SIM_PATH = REPO_ROOT / "data" / "reports" / "2026-10-29" / "2026-10-29-master-v2-sim.json"
 
-with open(SIM_PATH, "r", encoding="utf-8") as f:
+with open(SIM_PATH, encoding="utf-8") as f:
     sim_data = json.load(f)
 
 conn = sqlite3.connect(DB_PATH)
@@ -15,14 +15,18 @@ cur = conn.cursor()
 
 for g in sim_data["games"]:
     if g["football_date"] == "2026-10-29":
-        print(f"\n{'='*80}")
+        print(f"\n{'=' * 80}")
         print(f"GAME: {g['away_name']} @ {g['home_name']} (ID: {g['game_id']})")
         print(f"Kickoff: {g['kickoff_utc']}")
         print(f"Weather: {g.get('weather_note')}")
-        wx = cur.execute("SELECT * FROM weather WHERE game_id=?", (g['game_id'],)).fetchone()
+        wx = cur.execute("SELECT * FROM weather WHERE game_id=?", (g["game_id"],)).fetchone()
         if wx:
-            print(f"Weather detail: temp={wx['temp_c']}C, wind={wx['wind_kph']}kph, gust={wx['wind_gust_kph']}kph, precip={wx['precip_mm']}mm")
-        
+            print(
+                f"Weather detail: temp={wx['temp_c']}C, "
+                f"wind={wx['wind_kph']}kph, gust={wx['wind_gust_kph']}kph, "
+                f"precip={wx['precip_mm']}mm"
+            )
+
         hp = g["home_profile"]
         ap = g["away_profile"]
         print(f"Home ({g['home_name']}):")

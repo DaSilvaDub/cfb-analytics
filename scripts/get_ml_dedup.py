@@ -29,10 +29,43 @@ print(f"Total Unique Games on Saturday, Oct 10 Slate: {len(rows)}\n")
 for r in rows:
     gid, ko, home, away, h_cons, h_best, h_book, h_shin, a_cons, a_best, a_book, a_shin = r
     if (h_shin or 0) >= (a_shin or 0):
-        fav, fav_loc, fav_cons, fav_best, fav_book, fav_win = home, "HOME", h_cons, h_best, h_book, h_shin
-        dog, dog_loc, dog_cons, dog_best, dog_book, dog_win = away, "AWAY", a_cons, a_best, a_book, a_shin
+        fav, fav_loc, fav_cons, fav_best, fav_book, fav_win = (
+            home,
+            "HOME",
+            h_cons,
+            h_best,
+            h_book,
+            h_shin,
+        )
+        dog, dog_loc, dog_cons, dog_best, dog_book, dog_win = (
+            away,
+            "AWAY",
+            a_cons,
+            a_best,
+            a_book,
+            a_shin,
+        )
     else:
-        fav, fav_loc, fav_cons, fav_best, fav_book, fav_win = away, "AWAY", a_cons, a_best, a_book, a_shin
-        dog, dog_loc, dog_cons, dog_best, dog_book, dog_win = home, "HOME", h_cons, h_best, h_book, h_shin
-    
-    print(f"{fav:<16} vs {dog:<16} | Fav: {fav_cons:>5} (Best: {fav_best:>5} {fav_book:<10}) [{fav_win*100:5.1f}%] | Dog: {dog_cons:>5} (Best: {dog_best:>5} {dog_book:<10}) [{dog_win*100:5.1f}%] | FavLoc: {fav_loc}")
+        fav, fav_loc, fav_cons, fav_best, fav_book, fav_win = (
+            away,
+            "AWAY",
+            a_cons,
+            a_best,
+            a_book,
+            a_shin,
+        )
+        dog, dog_loc, dog_cons, dog_best, dog_book, dog_win = (
+            home,
+            "HOME",
+            h_cons,
+            h_best,
+            h_book,
+            h_shin,
+        )
+
+    print(
+        f"{fav:<16} vs {dog:<16} | Fav: {fav_cons:>5} (Best: {fav_best:>5} "
+        f"{fav_book:<10}) [{fav_win * 100:5.1f}%] | Dog: {dog_cons:>5} (Best: "
+        f"{dog_best:>5} {dog_book:<10}) [{dog_win * 100:5.1f}%] | FavLoc: "
+        f"{fav_loc}"
+    )

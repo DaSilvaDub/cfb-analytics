@@ -20,7 +20,7 @@ from typing import Any
 
 from cfb_analytics import config, paths
 from cfb_analytics.errors import SchemaError
-from cfb_analytics.features.current_market import LATEST_CAPTURE_SQL, current_primary_market
+from cfb_analytics.features.current_market import current_primary_market
 from cfb_analytics.features.over_confidence import (
     _pass_yards_allowed,
     _rush_yards_allowed_proxy,
@@ -475,8 +475,7 @@ def _scan_team_prop_mispricing(
 
     # Also scan HardRock two-way props from snapshots if not in consensus
     existing_keys = {
-        (str(r["game_id"]), str(r["team_id"]), str(r["market"]), float(r["line"]))
-        for r in rows
+        (str(r["game_id"]), str(r["team_id"]), str(r["market"]), float(r["line"])) for r in rows
     }
     hr_snaps = conn.execute(
         """WITH latest AS (
@@ -565,6 +564,8 @@ def _scan_team_prop_mispricing(
         try:
             po = implied_probability(int(hr_row["over_price"]))
             pu = implied_probability(int(hr_row["under_price"]))
+            if po is None or pu is None:
+                continue
             fair_probs = devig.shin([po, pu])
         except Exception:
             continue
@@ -587,7 +588,9 @@ def _scan_team_prop_mispricing(
                 MispricedCandidate(
                     rank=0,
                     game_id=game_id,
-                    game_label=f"{hr_row['away']} at {hr_row['home']} - {team_label} {market_label}",
+                    game_label=(
+                        f"{hr_row['away']} at {hr_row['home']} - {team_label} {market_label}"
+                    ),
                     kickoff_et=format_kickoff_et(hr_row["kickoff_utc"]),
                     market="TEAM_PROP",
                     side=side,
@@ -798,15 +801,11 @@ def _load_model_totals(
             away_rush_all = _rush_yards_allowed_proxy(
                 conn, away_id, cutoff_utc=kickoff_utc, season=None
             )
-            away_pass_all = _pass_yards_allowed(
-                conn, away_id, cutoff_utc=kickoff_utc, season=None
-            )
+            away_pass_all = _pass_yards_allowed(conn, away_id, cutoff_utc=kickoff_utc, season=None)
             home_rush_all = _rush_yards_allowed_proxy(
                 conn, home_id, cutoff_utc=kickoff_utc, season=None
             )
-            home_pass_all = _pass_yards_allowed(
-                conn, home_id, cutoff_utc=kickoff_utc, season=None
-            )
+            home_pass_all = _pass_yards_allowed(conn, home_id, cutoff_utc=kickoff_utc, season=None)
 
             home_rush_yds = (
                 matchup_project(home_proj.projected_team_rushing_yards, away_rush_all)

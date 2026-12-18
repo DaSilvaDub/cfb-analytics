@@ -54,7 +54,10 @@ def kickoff_is_placeholder(value: Any) -> bool:
     iso = to_utc_iso(value)
     if iso is None:
         return False
-    return datetime.fromisoformat(iso).astimezone(FOOTBALL_TZ).time().replace(tzinfo=None) == datetime.min.time()
+    return (
+        datetime.fromisoformat(iso).astimezone(FOOTBALL_TZ).time().replace(tzinfo=None)
+        == datetime.min.time()
+    )
 
 
 def football_date(kickoff_utc: str) -> str:

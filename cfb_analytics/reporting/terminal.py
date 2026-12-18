@@ -125,7 +125,8 @@ def render_reasoning_card(
             lines.append(f"   - {item}")
     elif is_vetoed or tier in ("PASS", "AVOID") or conf < 6.0:
         lines.append(
-            f"   - No affirmative betting edge identified (Tier: {tier}, Confidence: {conf_str}). Pass / do not wager."
+            f"   - No affirmative betting edge identified (Tier: {tier}, "
+            f"Confidence: {conf_str}). Pass / do not wager."
         )
     else:
         lines.append("   - None identified. Affirmative edge confirmed across all dimensions.")
@@ -434,9 +435,7 @@ def render_mispriced_terminal(
             verdict.action.value
             if verdict and hasattr(verdict.action, "value")
             else (
-                str(verdict.action)
-                if verdict
-                else ("UNREVIEWED" if opp.is_actionable else "PASS")
+                str(verdict.action) if verdict else ("UNREVIEWED" if opp.is_actionable else "PASS")
             )
         )
         if verdict and verdict.action == GovernanceAction.VETO:

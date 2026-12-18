@@ -13,6 +13,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    # Audit tests import the Master V2 simulation scripts.
+    "numpy>=1.26",
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
     "ruff>=0.5.0",

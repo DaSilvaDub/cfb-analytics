@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Callable, Literal
+from typing import TYPE_CHECKING, Literal
 
 from cfb_analytics import config, paths
 from cfb_analytics.errors import CfbAnalyticsError
@@ -333,7 +334,8 @@ def _run_outlier(
         prop_detail = (
             f"{prop_total} team-prop quotes from {prop_events} event feeds "
             f"({prop_market_records} raw market records)"
-            if with_props else "team-prop ingestion explicitly disabled"
+            if with_props
+            else "team-prop ingestion explicitly disabled"
         )
         if with_props and prop_total == 0 and not prop_failures:
             prop_detail += "; feed returned no supported full-game team-prop quotes"
@@ -667,9 +669,7 @@ def run_daily(
     slates = slates_in_window(conn, now=moment)
     if with_outlier and slates:
         report_progress(f"ingesting Outlier markets for {len(slates)} slate(s)")
-        _run_outlier(
-            conn, report, slates, with_props=with_props, progress=report_progress
-        )
+        _run_outlier(conn, report, slates, with_props=with_props, progress=report_progress)
     elif with_outlier:
         report.outcomes.append(
             SourceOutcome("outlier", "skipped", "no stored slates inside the operating window")

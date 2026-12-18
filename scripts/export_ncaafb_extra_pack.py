@@ -56,7 +56,9 @@ def _join_list(val: Any) -> str:
     return str(val)
 
 
-def build_rows(slate_date: str, min_prob: float, *, include_lean: bool = False) -> list[dict[str, Any]]:
+def build_rows(
+    slate_date: str, min_prob: float, *, include_lean: bool = False
+) -> list[dict[str, Any]]:
     from cfb_analytics import config, db, paths
     from cfb_analytics.features.over_confidence import (
         build_over_confidence_board,

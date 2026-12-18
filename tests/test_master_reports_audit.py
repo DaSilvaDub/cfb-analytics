@@ -1,17 +1,19 @@
-"""Tests for Master Reports governance vetoes (R-61/R-63/R-64), dedup, and nightly audit filtering."""
+"Tests for Master Reports governance vetoes (R-61/R-63/R-64), dedup, and nightly audit filtering."
 
 from __future__ import annotations
 
-from scripts.run_master_v2_pipeline import load_asof_cfbd_ratings
-from scripts.run_nightly_audit import _split_and_grade_market_evals
-from tests.conftest import seed_canonical_team
 from cfb_analytics.reporting.master_reports import (
     _evaluate_governance_vetoes,
     render_ncaa_matchup_master_markdown,
 )
+from scripts.run_master_v2_pipeline import load_asof_cfbd_ratings
+from scripts.run_nightly_audit import _split_and_grade_market_evals
+from tests.conftest import seed_canonical_team
 
 
-def _sample_game(*, last_stat: str = "W11: 11/24, 90 yds, 0 TD, 2 INT, QBR=4.2", att_share: float = 0.75) -> dict:
+def _sample_game(
+    *, last_stat: str = "W11: 11/24, 90 yds, 0 TD, 2 INT, QBR=4.2", att_share: float = 0.75
+) -> dict:
     return {
         "game_id": "cfbd:401862830",
         "football_date": "2026-11-19",
@@ -191,9 +193,33 @@ def test_load_asof_cfbd_ratings_excludes_future_week_15_leakage(conn) -> None:
             provenance_mode, as_of_utc, ingested_utc, rating)
            VALUES (?, 2026, ?, ?, 'regular', ?, 'elo_cfbd', 'weekly', 'reconstructed', ?, ?, ?)""",
         [
-            ("s_w11_old", "regular:week:11", 11, tem_id, "2026-11-16T04:59:00+00:00", "2026-09-26T14:50:23+00:00", 1329.0),
-            ("s_w11_new", "regular:week:11", 11, tem_id, "2026-11-16T18:00:00+00:00", "2026-11-16T06:49:01+00:00", 1234.0),
-            ("s_w15_fut", "regular:week:15", 15, tem_id, "2026-12-13T20:00:00+00:00", "2026-09-26T14:50:24+00:00", 1329.0),
+            (
+                "s_w11_old",
+                "regular:week:11",
+                11,
+                tem_id,
+                "2026-11-16T04:59:00+00:00",
+                "2026-09-26T14:50:23+00:00",
+                1329.0,
+            ),
+            (
+                "s_w11_new",
+                "regular:week:11",
+                11,
+                tem_id,
+                "2026-11-16T18:00:00+00:00",
+                "2026-11-16T06:49:01+00:00",
+                1234.0,
+            ),
+            (
+                "s_w15_fut",
+                "regular:week:15",
+                15,
+                tem_id,
+                "2026-12-13T20:00:00+00:00",
+                "2026-09-26T14:50:24+00:00",
+                1329.0,
+            ),
         ],
     )
     conn.commit()
@@ -216,7 +242,12 @@ def test_r67_is_pre_kickoff_timestamp_blocks_post_kickoff_quotes() -> None:
 def test_r69_longshot_moneyline_veto_blocks_300_plus_dogs() -> None:
     game = _sample_game()
     game["away_profile"]["qbs"] = [
-        {"name": "Healthy Starter", "att_share": 0.95, "avg_qbr": 72.0, "last_game_stat": "W11: 20/28, 250 yds, 2 TD, 0 INT, QBR=75.0"}
+        {
+            "name": "Healthy Starter",
+            "att_share": 0.95,
+            "avg_qbr": 72.0,
+            "last_game_stat": "W11: 20/28, 250 yds, 2 TD, 0 INT, QBR=75.0",
+        }
     ]
     ev_longshot = {
         "market": "ML",
@@ -245,10 +276,12 @@ def test_r70_persist_over_board_resequences_unique_ranks_across_frozen_waves(con
     wash_id = seed_canonical_team(conn, 264, "Washington", "WASH")
     iu_id = seed_canonical_team(conn, 84, "Indiana", "IU")
     conn.executemany(
-        """INSERT INTO games
-           (game_id, season, week, season_type, kickoff_utc, home_team_id, away_team_id,
-            status, completed, source, ingested_utc, football_date)
-           VALUES (?, 2026, 13, 'regular', ?, ?, ?, 'scheduled', 0, 'cfbd', '2026-11-21T10:00:00+00:00', '2026-11-21')""",
+        "INSERT INTO games\n"
+        "           (game_id, season, week, season_type, kickoff_utc, "
+        "home_team_id, away_team_id,\n"
+        "            status, completed, source, ingested_utc, football_date)\n"
+        "           VALUES (?, 2026, 13, 'regular', ?, ?, ?, 'scheduled', "
+        "0, 'cfbd', '2026-11-21T10:00:00+00:00', '2026-11-21')",
         [
             ("cfbd:early1", "2026-11-21T17:00:00+00:00", neb_id, osu_id),
             ("cfbd:late1", "2026-11-21T20:30:00+00:00", wash_id, iu_id),
@@ -291,16 +324,17 @@ def test_r70_persist_over_board_resequences_unique_ranks_across_frozen_waves(con
         game_label="Indiana at Washington",
     )
     persist_over_board(conn, "2026-11-21", [early_row], as_of_utc="2026-11-21T16:45:48+00:00")
-    persist_over_board(conn, "2026-11-21", [early_row, late_row], as_of_utc="2026-11-21T17:09:58+00:00")
+    persist_over_board(
+        conn, "2026-11-21", [early_row, late_row], as_of_utc="2026-11-21T17:09:58+00:00"
+    )
     rows = conn.execute(
-        "SELECT rank, game_id, pick, published_utc FROM over_board_snapshots WHERE slate_date='2026-11-21' ORDER BY rank ASC"
+        "SELECT rank, game_id, pick, published_utc FROM over_board_snapshots "
+        "WHERE slate_date='2026-11-21' ORDER BY rank ASC"
     ).fetchall()
     assert [r["rank"] for r in rows] == [1, 2]
     assert rows[0]["pick"] == "WASH rec"
     assert rows[1]["pick"] == "NEB rec"
     assert rows[1]["published_utc"] == "2026-11-21T16:45:48+00:00"
-
-
 
 
 def test_master_ridge_margin_and_freezing_weather() -> None:
@@ -317,13 +351,24 @@ def test_master_ridge_margin_and_freezing_weather() -> None:
 
 def test_shadow_candidate_cannot_be_graded_as_actionable() -> None:
     game = _sample_game()
-    game["market_evals"] = [{
-        "market": "SPREAD", "side": "AWAY", "line": 4.5,
-        "ev_roi": 0.10, "edge_prob": 0.07, "best_price": -110, "actionable": False,
-        "grok_rules": [{"rule": "RULE_D", "action": "VETO", "reason": "Test veto"}],
-    }]
+    game["market_evals"] = [
+        {
+            "market": "SPREAD",
+            "side": "AWAY",
+            "line": 4.5,
+            "ev_roi": 0.10,
+            "edge_prob": 0.07,
+            "best_price": -110,
+            "actionable": False,
+            "grok_rules": [{"rule": "RULE_D", "action": "VETO", "reason": "Test veto"}],
+        }
+    ]
     qualified, vetoed = _split_and_grade_market_evals(
-        game, completed=True, h_pts=21, a_pts=20, actual_total=41,
+        game,
+        completed=True,
+        h_pts=21,
+        a_pts=20,
+        actual_total=41,
     )
     assert not qualified
     assert vetoed[0]["outcome"] == "WIN"
@@ -337,7 +382,8 @@ def test_master_digest_keeps_dark_day_and_forward_games_distinct() -> None:
     report = render_ncaa_master_daily_report(
         slate_date="2026-11-18",
         sim_payload={"games": [game], "trials_per_game": 50000, "publication_held": True},
-        matchup_rows=[], matchup_filenames=[],
+        matchup_rows=[],
+        matchup_filenames=[],
     )
     assert [line[3] for line in report.splitlines() if line.startswith("## ")] == list("ABCDEFGH")
     assert "Primary slate has no modeled FBS games." in report
@@ -353,7 +399,8 @@ def test_r29_blocks_full_game_under_with_asymmetric_qb_efficiency() -> None:
     ev = {"market": "TOTAL", "side": "UNDER", "edge_prob": 0.05}
     assert any(reason.startswith("R-29") for reason in _evaluate_governance_vetoes(game, ev))
     assert not any(
-        reason.startswith("R-29") for reason in _evaluate_governance_vetoes(game, {**ev, "side": "OVER"})
+        reason.startswith("R-29")
+        for reason in _evaluate_governance_vetoes(game, {**ev, "side": "OVER"})
     )
 
 
@@ -368,7 +415,9 @@ def test_filter_cdf_and_shadow_qualified_candidates() -> None:
     game["kickoff_utc"] = "2026-12-05T17:00:00+00:00"
     game["weather_note"] = "Indoor"
     game["home_profile"]["qbs"][0] = {
-        "player_id": "qb1", "att_share": 0.92, "avg_qbr": 75.0,
+        "player_id": "qb1",
+        "att_share": 0.92,
+        "avg_qbr": 75.0,
         "last_game_stat": "W12: 22/30, 260 yds, 2 TD, 0 INT, QBR=78.0",
     }
     game["away_profile"]["qbs"] = [{"player_id": "qb2", "att_share": 0.90, "avg_qbr": 72.0}]
@@ -376,10 +425,19 @@ def test_filter_cdf_and_shadow_qualified_candidates() -> None:
     game["model"]["total_iqr"] = 19.0
 
     fresh_ev = {
-        "market": "ML", "side": "HOME", "line": 0.0, "best_price": 150, "best_book": "NOVIG",
-        "model_prob": 0.45, "consensus_fair_prob": 0.40, "be_prob": 0.40,
-        "edge_prob": 0.05, "ev_roi": 0.125, "push_prob": 0.0,
-        "quote_captured_utc": "2026-12-05T00:04:00+00:00", "quote_source": "outlier",
+        "market": "ML",
+        "side": "HOME",
+        "line": 0.0,
+        "best_price": 150,
+        "best_book": "NOVIG",
+        "model_prob": 0.45,
+        "consensus_fair_prob": 0.40,
+        "be_prob": 0.40,
+        "edge_prob": 0.05,
+        "ev_roi": 0.125,
+        "push_prob": 0.0,
+        "quote_captured_utc": "2026-12-05T00:04:00+00:00",
+        "quote_source": "outlier",
         "grok_rules": [{"rule": "RULE_D", "action": "APPROVE", "reason": "Cleared"}],
     }
     reasons = master_market_rejections(
@@ -402,7 +460,8 @@ def test_filter_cdf_and_shadow_qualified_candidates() -> None:
             "publication_held": True,
             "inputs_as_of_utc": "2026-12-05T00:06:00+00:00",
         },
-        matchup_rows=[], matchup_filenames=[],
+        matchup_rows=[],
+        matchup_filenames=[],
     )
     assert "1 fresh pre-kickoff quotes, 1 shadow-qualified" in report
     assert "### Shadow-Qualified Candidates" in report

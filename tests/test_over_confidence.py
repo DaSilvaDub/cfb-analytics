@@ -408,7 +408,9 @@ def test_invariant10_underdog_trailing_rushing_is_vetoed(conn) -> None:
 
 
 def test_severe_weather_applies_r52_game_receiving_haircut(conn) -> None:
-    """Rule R-52: Active rain (>=2.5mm) or heavy wind (>=28kph & gusts >=45kph) cuts game_receiving_yards by 15%."""
+    """Rule R-52: Active rain (>=2.5mm) or heavy wind (>=28kph & gusts >=45kph) cuts
+    game_receiving_yards by 15%.
+    """
     smu = seed_canonical_team(conn, 2567, "SMU", "SMU")
     louisville = seed_canonical_team(conn, 97, "Louisville", "LOU")
     _seed_conference(conn, smu, "ACC")
@@ -483,9 +485,12 @@ def test_not_on_hardrock_receives_not_actionable_flag(conn) -> None:
         week=3,
     )
     conn.execute(
-        """INSERT INTO team_prop_odds_snapshots
-           (snapshot_id, game_id, book, team_id, market, line, side, price_american, captured_utc, is_primary, source)
-           VALUES ('s1', 'cfbd:iu_hr_test', 'FANDUEL', ?, 'team_rushing_yards', 157.5, 'OVER', -114, '2026-09-19T12:00:00+00:00', 1, 'outlier')""",
+        "INSERT INTO team_prop_odds_snapshots\n"
+        "           (snapshot_id, game_id, book, team_id, market, line, "
+        "side, price_american, captured_utc, is_primary, source)\n"
+        "           VALUES ('s1', 'cfbd:iu_hr_test', 'FANDUEL', ?, "
+        "'team_rushing_yards', 157.5, 'OVER', -114, "
+        "'2026-09-19T12:00:00+00:00', 1, 'outlier')",
         (indiana,),
     )
     conn.commit()
@@ -511,13 +516,15 @@ def test_not_on_hardrock_receives_not_actionable_flag(conn) -> None:
         min_prob=0.10,
         require_hardrock=False,
     )
-    team_rush_row = next(r for r in board if r.market == "team_rushing_yards" and r.source_book == "FANDUEL")
+    team_rush_row = next(
+        r for r in board if r.market == "team_rushing_yards" and r.source_book == "FANDUEL"
+    )
     assert "not_on_hardrock" in team_rush_row.flags
     assert "not_actionable" in team_rush_row.flags
 
 
 def test_nov_midweek_receiving_over_downgrades_one_tier_r62(conn) -> None:
-    """Rule R-62: Nov Tue-Thu receiving Overs drop 1 tier unless >=28 pass att each or |spread|>=10."""
+    "Rule R-62: Nov Tue-Thu receiving Overs drop 1 tier unless >=28 pass att each or |spread|>=10."
     rice = seed_canonical_team(conn, 242, "Rice", "RICE")
     temple = seed_canonical_team(conn, 218, "Temple", "TEM")
     _seed_conference(conn, rice, "American Athletic")
@@ -533,17 +540,24 @@ def test_nov_midweek_receiving_over_downgrades_one_tier_r62(conn) -> None:
         week=12,
     )
     conn.execute(
-        """INSERT INTO market_consensus
-           (game_id, market, line, side, as_of_utc, n_books, consensus_price,
-            best_price, best_book, hold, anchor, prob_multiplicative, prob_shin,
-            prob_power, prob_spread, flags)
-           VALUES ('cfbd:nov_midweek_rec', 'SPREAD', -2.5, 'HOME', '2026-11-19T12:00:00+00:00', 14, -110,
-                   -110, 'DK', 0.04, 'all_books', 0.52, 0.52, 0.52, 0.01, '[]')"""
+        "INSERT INTO market_consensus\n"
+        "           (game_id, market, line, side, as_of_utc, n_books, "
+        "consensus_price,\n"
+        "            best_price, best_book, hold, anchor, "
+        "prob_multiplicative, prob_shin,\n"
+        "            prob_power, prob_spread, flags)\n"
+        "           VALUES ('cfbd:nov_midweek_rec', 'SPREAD', -2.5, "
+        "'HOME', '2026-11-19T12:00:00+00:00', 14, -110,\n"
+        "                   -110, 'DK', 0.04, 'all_books', 0.52, 0.52, "
+        "0.52, 0.01, '[]')"
     )
     conn.execute(
-        """INSERT INTO team_prop_odds_snapshots
-           (snapshot_id, game_id, book, team_id, market, line, side, price_american, captured_utc, is_primary, source)
-           VALUES ('r1', 'cfbd:nov_midweek_rec', 'HARDROCK', ?, 'team_receiving_yards', 114.5, 'OVER', -115, '2026-11-19T18:00:00+00:00', 1, 'outlier')""",
+        "INSERT INTO team_prop_odds_snapshots\n"
+        "           (snapshot_id, game_id, book, team_id, market, line, "
+        "side, price_american, captured_utc, is_primary, source)\n"
+        "           VALUES ('r1', 'cfbd:nov_midweek_rec', 'HARDROCK', ?, "
+        "'team_receiving_yards', 114.5, 'OVER', -115, "
+        "'2026-11-19T18:00:00+00:00', 1, 'outlier')",
         (rice,),
     )
     conn.commit()
@@ -584,4 +598,3 @@ def test_nov_midweek_receiving_over_downgrades_one_tier_r62(conn) -> None:
     assert rice_rec.tier in ("MEDIUM", "LEAN")
     game_rush = next(r for r in sat_board if r.market == "game_rushing_yards")
     assert "midweek_nov_rec_downgrade_r62" not in game_rush.flags
-

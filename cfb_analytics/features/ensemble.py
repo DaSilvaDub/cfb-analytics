@@ -51,6 +51,8 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from cfb_analytics.features.advanced_stats import (
@@ -93,14 +95,8 @@ def game_features(
     talent_diff = talent_z.get(home_team_id, 0.0) - talent_z.get(away_team_id, 0.0)
     returning_diff = returning_z.get(home_team_id, 0.0) - returning_z.get(away_team_id, 0.0)
     hfa_indicator = 0.0 if neutral_site else 1.0
-    advanced_diffs = [
-        home_advanced[key] - away_advanced[key] for key in ADVANCED_STAT_KEYS
-    ]
+    advanced_diffs = [home_advanced[key] - away_advanced[key] for key in ADVANCED_STAT_KEYS]
     return [talent_diff, returning_diff, hfa_indicator, rest_diff, *advanced_diffs]
-
-
-from dataclasses import dataclass
-from datetime import datetime
 
 
 @dataclass(frozen=True)
@@ -147,9 +143,11 @@ def build_logistic_training_cache(
                 continue
             home_id, away_id = game["home_team_id"], game["away_team_id"]
             feats = game_features(
-                home_id, away_id,
+                home_id,
+                away_id,
                 neutral_site=bool(game["neutral_site"]),
-                talent_z=talent_z, returning_z=returning_z,
+                talent_z=talent_z,
+                returning_z=returning_z,
                 home_advanced=team_advanced_nets(
                     advanced_cache, home_id, kickoff_utc, season=season
                 ),
@@ -160,7 +158,11 @@ def build_logistic_training_cache(
                     rest.rest_days(home_id, kickoff_utc) - rest.rest_days(away_id, kickoff_utc)
                 ),
             )
-            cached.append(_CachedLogisticGame(kickoff_dt=kickoff_dt, features=feats, outcome=home_points > away_points))
+            cached.append(
+                _CachedLogisticGame(
+                    kickoff_dt=kickoff_dt, features=feats, outcome=home_points > away_points
+                )
+            )
     return cached
 
 
@@ -198,9 +200,7 @@ def fit_logistic_as_of(
              AND home_points IS NOT NULL AND away_points IS NOT NULL""",
         (SOURCE,),
     ).fetchall()
-    games = reader.admissible(
-        [dict(row) for row in rows], what="games", as_of_field="kickoff_utc"
-    )
+    games = reader.admissible([dict(row) for row in rows], what="games", as_of_field="kickoff_utc")
 
     by_season: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for game in games:
@@ -208,8 +208,8 @@ def fit_logistic_as_of(
 
     rest = rest_lookup if rest_lookup is not None else RestLookup(conn)
 
-    design_rows: list[list[float]] = []
-    outcomes: list[bool] = []
+    design_rows = []
+    outcomes = []
     for season, season_games in by_season.items():
         talent_z = talent_zscores(conn, season)
         returning_z = returning_ppa_zscores(conn, season)
@@ -221,20 +221,24 @@ def fit_logistic_as_of(
                 continue  # no ties in the modern rulebook; a malformed row, not a result
             kickoff_utc = str(game["kickoff_utc"])
             home_id, away_id = game["home_team_id"], game["away_team_id"]
-            design_rows.append(game_features(
-                home_id, away_id,
-                neutral_site=bool(game["neutral_site"]),
-                talent_z=talent_z, returning_z=returning_z,
-                home_advanced=team_advanced_nets(
-                    advanced_cache, home_id, kickoff_utc, season=season
-                ),
-                away_advanced=team_advanced_nets(
-                    advanced_cache, away_id, kickoff_utc, season=season
-                ),
-                rest_diff=(
-                    rest.rest_days(home_id, kickoff_utc) - rest.rest_days(away_id, kickoff_utc)
-                ),
-            ))
+            design_rows.append(
+                game_features(
+                    home_id,
+                    away_id,
+                    neutral_site=bool(game["neutral_site"]),
+                    talent_z=talent_z,
+                    returning_z=returning_z,
+                    home_advanced=team_advanced_nets(
+                        advanced_cache, home_id, kickoff_utc, season=season
+                    ),
+                    away_advanced=team_advanced_nets(
+                        advanced_cache, away_id, kickoff_utc, season=season
+                    ),
+                    rest_diff=(
+                        rest.rest_days(home_id, kickoff_utc) - rest.rest_days(away_id, kickoff_utc)
+                    ),
+                )
+            )
             outcomes.append(home_points > away_points)
 
     return fit_logistic(

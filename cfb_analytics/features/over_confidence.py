@@ -126,15 +126,21 @@ def inferred_line(
     return min(hi, max(lo, snapped))
 
 
-ELITE_RUSH_DEFENSE_CEILING = 120.0  # Invariant 14: Iowa/Michigan profile, dead-offense trench fronts
-POROUS_RUSH_DEFENSE_FLOOR = 160.0   # Deflated lines (<100) only valid against porous/bleeding fronts
-ROAD_DOG_CONFIDENCE_CAP = 6.2       # Invariant 10: Cap road-dog team props
-POSSESSION_MONOPOLY_RUSH_SHARE = 0.60      # R-42: >=60% rush attempt share triggers -10% game rec drag
-EXTREME_RUN_SMASH_RUSH_SHARE = 0.65        # R-42 REMOVE: >=65% rush attempt share drops inferred game rec
-POSSESSION_MONOPOLY_DEFENSE_FLOOR = 165.0  # R-42: Bottom-tier run defense yielding long clock-bleed drives
-POSSESSION_MONOPOLY_REC_HAIRCUT = 0.90     # R-42: -10% haircut to combined game_receiving_yards
-SEVERE_WEATHER_REC_HAIRCUT = 0.85          # R-52: -15% haircut to combined game_receiving_yards under severe rain/wind
-MAX_ACTIONABLE_PROP_JUICE = -140           # R-36: Strict prop price ceiling (<= -140)
+ELITE_RUSH_DEFENSE_CEILING = (
+    120.0  # Invariant 14: Iowa/Michigan profile, dead-offense trench fronts
+)
+POROUS_RUSH_DEFENSE_FLOOR = 160.0  # Deflated lines (<100) only valid against porous/bleeding fronts
+ROAD_DOG_CONFIDENCE_CAP = 6.2  # Invariant 10: Cap road-dog team props
+POSSESSION_MONOPOLY_RUSH_SHARE = 0.60  # R-42: >=60% rush attempt share triggers -10% game rec drag
+EXTREME_RUN_SMASH_RUSH_SHARE = 0.65  # R-42 REMOVE: >=65% rush attempt share drops inferred game rec
+POSSESSION_MONOPOLY_DEFENSE_FLOOR = (
+    165.0  # R-42: Bottom-tier run defense yielding long clock-bleed drives
+)
+POSSESSION_MONOPOLY_REC_HAIRCUT = 0.90  # R-42: -10% haircut to combined game_receiving_yards
+SEVERE_WEATHER_REC_HAIRCUT = (
+    0.85  # R-52: -15% haircut to combined game_receiving_yards under severe rain/wind
+)
+MAX_ACTIONABLE_PROP_JUICE = -140  # R-36: Strict prop price ceiling (<= -140)
 
 
 def matchup_project(
@@ -243,7 +249,9 @@ def apply_sample_haircut(inputs: TeamPropsInputs) -> TeamPropsInputs:
     )
 
 
-ELITE_PASS_DEFENSE_CEILING = 175.0  # Elite secondary/pass defense ceiling (e.g. Ohio State, Notre Dame)
+ELITE_PASS_DEFENSE_CEILING = (
+    175.0  # Elite secondary/pass defense ceiling (e.g. Ohio State, Notre Dame)
+)
 
 
 def _home_spread(conn: sqlite3.Connection, game_id: str) -> float | None:
@@ -255,9 +263,22 @@ def _home_spread(conn: sqlite3.Connection, game_id: str) -> float | None:
 
 
 VERIFIABLE_PROP_BOOKS: tuple[str, ...] = (
-    "HARDROCK", "HARDROCK_R", "DRAFTKINGS", "DK", "FANDUEL", "FD", "FANATICS",
-    "CAESARS", "BETRIVERS", "BETONLINE", "BOVADA", "BOOKMAKER", "CIRCA", "PS3838",
-    "PINNACLE", "PIN",
+    "HARDROCK",
+    "HARDROCK_R",
+    "DRAFTKINGS",
+    "DK",
+    "FANDUEL",
+    "FD",
+    "FANATICS",
+    "CAESARS",
+    "BETRIVERS",
+    "BETONLINE",
+    "BOVADA",
+    "BOOKMAKER",
+    "CIRCA",
+    "PS3838",
+    "PINNACLE",
+    "PIN",
 )
 
 
@@ -292,11 +313,14 @@ def _posted_line(
     order = {book: index for index, book in enumerate(VERIFIABLE_PROP_BOOKS)}
     chosen = min(same_capture, key=lambda row: order.get(str(row["book"]).upper(), 999))
     matching_books = {
-        str(row["book"]).upper() for row in same_capture
+        str(row["book"]).upper()
+        for row in same_capture
         if float(row["line"]) == float(chosen["line"])
     }
     return (
-        float(chosen["line"]), len(matching_books), str(chosen["book"]).upper(),
+        float(chosen["line"]),
+        len(matching_books),
+        str(chosen["book"]).upper(),
         int(chosen["price_american"]) if chosen["price_american"] is not None else None,
         captured,
     )
@@ -404,8 +428,10 @@ def _sit_qb_receiving(
     2026-09-19 and 2026-09-26 settlement audits:
     - Favorite team rush cashes when dominating trench.
     - Underdog rush (Invariant 10) fails when spread >= +14 (e.g. SDSU 48 vs 155.5 line,
-      Purdue 40 vs 52.5 line, Tulsa 65 vs 110 line) unless opponent rush defense is porous (allowed >= 190.0).
-    - Combined game rushing fails when spread >= 14 (OU/UGA 194 vs 310.5 line, SDSU/TOL 172 vs 295.5 line).
+    Purdue 40 vs 52.5 line, Tulsa 65 vs 110 line) unless opponent rush defense is porous
+    (allowed >= 190.0).
+    - Combined game rushing fails when spread >= 14 (OU/UGA 194 vs 310.5 line, SDSU/TOL 172
+    vs 295.5 line).
     - Dog receiving and blowout game yards die when trailer is emptied.
     """
     if market == "team_receiving_yards":
@@ -413,10 +439,12 @@ def _sit_qb_receiving(
             return True
         if team_spread is not None and team_spread >= DOG_REC_BLOWOUT:
             return True
-    if market == "team_rushing_yards":
-        if team_spread is not None and team_spread >= DOG_RUSH_TRAILING_SPREAD:
-            if opp_allowed is None or opp_allowed < 190.0:
-                return True
+    if (
+        (market == "team_rushing_yards")
+        and (team_spread is not None and team_spread >= DOG_RUSH_TRAILING_SPREAD)
+        and (opp_allowed is None or opp_allowed < 190.0)
+    ):
+        return True
     if market == "game_receiving_yards":
         return home_spread is not None and abs(home_spread) >= abs(SIT_QB_SPREAD)
     if market == "game_rushing_yards":
@@ -618,17 +646,25 @@ def build_over_confidence_board(
             # Invariant 14: Brick-wall run defense hard veto.
             # Never recommend a team rushing OVER into an elite trench front (allowed <= 120.0).
             # Iowa/Michigan profile: defense dictates the game, dead-offense trench slugfest.
-            if market == "team_rushing_yards" and opp_allowed is not None and opp_allowed <= ELITE_RUSH_DEFENSE_CEILING:
+            if (
+                market == "team_rushing_yards"
+                and opp_allowed is not None
+                and opp_allowed <= ELITE_RUSH_DEFENSE_CEILING
+            ):
                 continue
 
             # Elite pass defense & powerhouse secondary veto (Invariant 22):
             # Never recommend a team receiving OVER for a heavy underdog (spread >= +14.0)
-            # facing an elite powerhouse secondary (allowed <= 175.0 pass YPG, e.g. Ohio State, Notre Dame).
-            # Powerhouses generate massive pressure, disrupt timing, and limit offenses to junk yards.
-            if market == "team_receiving_yards":
-                if opp_allowed is not None and opp_allowed <= ELITE_PASS_DEFENSE_CEILING:
-                    if team_spread is not None and team_spread >= 14.0:
-                        continue
+            # facing an elite powerhouse secondary (allowed <= 175.0 pass YPG, e.g. Ohio State,
+            # Notre Dame).
+            # Powerhouses generate massive pressure, disrupt timing, and limit offenses to junk
+            # yards.
+            if (
+                (market == "team_receiving_yards")
+                and (opp_allowed is not None and opp_allowed <= ELITE_PASS_DEFENSE_CEILING)
+                and (team_spread is not None and team_spread >= 14.0)
+            ):
+                continue
 
             line_cutoff = cutoff if as_of >= cutoff else as_of
             posted, n_books, source_book, source_price, quote_captured = _posted_line(
@@ -645,7 +681,12 @@ def build_over_confidence_board(
             # Deflated trap line gate: lines < 100 yds are only valid OVER buys if the opponent
             # run defense is porous (allowed >= 160.0). Against competent fronts, the deflated line
             # is an explicit market warning signal, not an inefficiency.
-            if market == "team_rushing_yards" and line < 100.0 and opp_allowed is not None and opp_allowed < POROUS_RUSH_DEFENSE_FLOOR:
+            if (
+                market == "team_rushing_yards"
+                and line < 100.0
+                and opp_allowed is not None
+                and opp_allowed < POROUS_RUSH_DEFENSE_FLOOR
+            ):
                 continue
 
             over_prob = calibrated_over_prob(market, projected, line, posted=posted is not None)
@@ -688,14 +729,15 @@ def build_over_confidence_board(
             conf = over_confidence_from_prob(over_prob)
             tier = assign_tier(over_prob)
 
-            # Invariant 19: Inferred marks are exploratory research only; cap session confidence at 5.5 max
+            # Invariant 19: Inferred marks are exploratory research only; cap session confidence
+            # at 5.5 max
             if "inferred_mark" in flags:
                 conf = min(5.5, conf)
 
-            # Invariant 10: Cap a road-dog team prop at 6.2 confidence max for moderate spreads (+6.0 to +13.5)
-            is_moderate_road_dog = (
-                (team_id == game.away_team_id)
-                and (team_spread is not None and team_spread >= 6.0)
+            # Invariant 10: Cap a road-dog team prop at 6.2 confidence max for moderate spreads
+            # (+6.0 to +13.5)
+            is_moderate_road_dog = (team_id == game.away_team_id) and (
+                team_spread is not None and team_spread >= 6.0
             )
             if is_moderate_road_dog:
                 conf = min(ROAD_DOG_CONFIDENCE_CAP, conf)
@@ -711,7 +753,8 @@ def build_over_confidence_board(
             if is_nov_midweek and market in ("team_receiving_yards", "game_receiving_yards"):
                 is_double_digit_funnel = team_spread is not None and abs(float(team_spread)) >= 10.0
                 is_dual_air_raid = (
-                    away_in.expected_pass_attempts >= 28.0 and home_in.expected_pass_attempts >= 28.0
+                    away_in.expected_pass_attempts >= 28.0
+                    and home_in.expected_pass_attempts >= 28.0
                 )
                 if not is_double_digit_funnel and not is_dual_air_raid:
                     flags.append("midweek_nov_rec_downgrade_r62")
@@ -729,8 +772,11 @@ def build_over_confidence_board(
                     flags.append("not_actionable")
 
             evidence_inputs = (
-                home_in if team_id == game.home_team_id else
-                away_in if team_id == game.away_team_id else None
+                home_in
+                if team_id == game.home_team_id
+                else away_in
+                if team_id == game.away_team_id
+                else None
             )
             evidence = {
                 "feature_as_of_utc": feature_as_of,
@@ -739,13 +785,23 @@ def build_over_confidence_board(
                     evidence_inputs.expected_rushing_attempts if evidence_inputs else None
                 ),
                 "expected_yards_per_carry": (
-                    round(evidence_inputs.yards_before_contact + evidence_inputs.yards_after_contact, 3)
-                    if evidence_inputs else None
+                    round(
+                        evidence_inputs.yards_before_contact + evidence_inputs.yards_after_contact,
+                        3,
+                    )
+                    if evidence_inputs
+                    else None
                 ),
                 "rushing_yards_formula": "expected_rushing_attempts * expected_yards_per_carry",
-                "yards_before_contact": evidence_inputs.yards_before_contact if evidence_inputs else None,
-                "yards_after_contact": evidence_inputs.yards_after_contact if evidence_inputs else None,
-                "expected_pass_attempts": evidence_inputs.expected_pass_attempts if evidence_inputs else None,
+                "yards_before_contact": evidence_inputs.yards_before_contact
+                if evidence_inputs
+                else None,
+                "yards_after_contact": evidence_inputs.yards_after_contact
+                if evidence_inputs
+                else None,
+                "expected_pass_attempts": evidence_inputs.expected_pass_attempts
+                if evidence_inputs
+                else None,
                 "opponent_allowed_yards": opp_allowed,
                 "team_spread": team_spread,
                 "season": game.season,
