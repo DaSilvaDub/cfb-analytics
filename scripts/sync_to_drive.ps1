@@ -69,10 +69,10 @@ finally {
 }
 $genNcaaMasterPy = Join-Path $RepoRoot 'scripts/generate_ncaa_master_reports.py'
 if (Test-Path -LiteralPath $genNcaaMasterPy) {
-    & $pythonExe $genNcaaMasterPy --date $SlateDate --run-type scheduled
+    Invoke-CheckedNative $pythonExe @($genNcaaMasterPy, '--date', $SlateDate, '--run-type', 'scheduled')
 }
 $organizerPy = 'C:/Users/dasil/Dev/GitHub/outlier/scripts/organize_desktop_today.py'
 if (Test-Path -LiteralPath $organizerPy) {
-    & $pythonExe $organizerPy --sport NCAA --date $SlateDate
+    Invoke-CheckedNative $pythonExe @($organizerPy, '--sport', 'NCAA', '--date', $SlateDate)
 }
 Write-Output "UNPROMOTED - shadow output, not decision-grade. NCAA sync completed for $SlateDate."
